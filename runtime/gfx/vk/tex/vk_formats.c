@@ -163,8 +163,14 @@ int tex_vk_format(int nvn_format, TexVkFormat *o) {
         o->note = "no BC on this GPU: decoded on the CPU (vk_bcdec.c)";
         if (o->bc == 6 && !o->bc_signed && vk_ctx()->has_astc_hdr) {
             TexVkFormat a = *o;
-            a.vk = VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK, a.bc_hdr = 1;
+            a.vk = VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK, a.bc_astc = 1;
             a.note = "no BC on this GPU: BC6H encoded again as ASTC 4x4 HDR on the CPU (vk_astc_hdr.c)";
+            if (tex_vk_format_supported(&a)) *o = a;
+        }
+        if (o->bc == 1 && !to[k].one && vk_ctx()->has_astc_ldr) {   // (RGB BC1's fourth colour is black, not on the line)
+            TexVkFormat a = *o;
+            a.vk = o->vk == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_ASTC_4x4_UNORM_BLOCK, a.bc_astc = 1;
+            a.note = "no BC on this GPU: BC1 written as ASTC 4x4 on the CPU (vk_astc_bc1.c)";
             if (tex_vk_format_supported(&a)) *o = a;
         }
         return 1;

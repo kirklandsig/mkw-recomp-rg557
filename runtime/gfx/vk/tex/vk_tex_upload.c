@@ -341,7 +341,7 @@ static void upload_(Tex *e) {
         tt_end(TT_STAGE, ts);
         uint64_t hkey = 0;
         uint8_t *hout = NULL;   // the lightmap's blocks on their way to the cache (vk_bcdec.c)
-        if (e->f.bc_hdr) {
+        if (e->f.bc_astc && e->f.bc == 6) {
             hkey = hdr_key(e, g0, gtotal);
             if (vk_hdr_cache_get(hkey, stg, gtotal)) {
                 for (k = g0; k < g1; k++)
@@ -411,7 +411,7 @@ static void upload_(Tex *e) {
             } else if (e->f.bc) {
                 for (uint32_t z = 0; z < sl; z++)
                     vk_bc_decode(&e->f, tmp + (size_t)z * rb * rows, rb, w, h, (hout ? hout + rg[k].bufferOffset : dst) + vk_bc_size(&e->f, w, h) * z);
-                rg[k].bufferRowLength = e->f.bc_hdr ? (w + 3) & ~3u : w, rg[k].bufferImageHeight = e->f.bc_hdr ? (h + 3) & ~3u : h;
+                rg[k].bufferRowLength = e->f.bc_astc ? (w + 3) & ~3u : w, rg[k].bufferImageHeight = e->f.bc_astc ? (h + 3) & ~3u : h;
             } else if (rgb) {
                 expand_rgb(d->format, tmp, dst, (size_t)w * h * sl);
                 rg[k].bufferRowLength = w, rg[k].bufferImageHeight = h;

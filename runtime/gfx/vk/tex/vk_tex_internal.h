@@ -272,5 +272,5 @@ void vk_bc_decode(const TexVkFormat *f, const uint8_t *src, uint32_t rb, uint32_
 int vk_hdr_cache_get(uint64_t key, uint8_t *dst, uint64_t size);     // BC6H encoded as ASTC HDR by an earlier run (vk_bcdec.c)
 void vk_hdr_cache_put(uint64_t key, uint8_t *data, uint64_t size);   // takes data over
 static inline size_t vk_bc_size(const TexVkFormat *f, uint32_t w, uint32_t h) {
-    return f->bc_hdr ? (size_t)((w + 3) / 4) * ((h + 3) / 4) * 16 : (size_t)w * h * f->bc_bytes;
+    return f->bc_astc ? (size_t)((w + 3) / 4) * ((h + 3) / 4) * 16 : (size_t)w * h * f->bc_bytes;
 }

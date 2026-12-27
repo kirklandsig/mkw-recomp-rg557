@@ -22,7 +22,7 @@
 static int img_block(const Tex *e, int *bw, int *bh) {
     if (e->f.astc_bc7) { *bw = *bh = 4; return e->f.astc_bc7 == 2 ? 8 : 16; }   // re-encoded as BC7 or BC1 (vk_astc_bc7)
     if (e->f.astc_bw) { *bw = *bh = 1; return 4; }
-    if (e->f.bc_hdr) { *bw = *bh = 4; return 16; }
+    if (e->f.bc_astc) { *bw = *bh = 4; return 16; }
     if (e->f.bc) { *bw = *bh = 1; return e->f.bc_bytes; }
     int b = nvn_fmt_bpb(e->t.d.format, bw, bh);
     if (e->f.expand_rgb) { *bw = *bh = 1; return b / 3 * 4; }

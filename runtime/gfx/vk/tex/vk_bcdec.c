@@ -1,11 +1,12 @@
 // BC textures on a GPU without textureCompressionBC (Mali): decoded on the CPU at upload into the plain format
-// tex_vk_format gives them, or BC6H encoded again as ASTC HDR (vk_astc_hdr.c), over the texture workers. Block decoder:
-// bcdec (MIT, iOrange).
+// tex_vk_format gives them, or written as ASTC 4x4: BC1 (vk_astc_bc1.c) and BC6H (HDR, vk_astc_hdr.c), over the texture
+// workers. Block decoder: bcdec (MIT, iOrange).
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "vk.h"
+#include "vk_astc_bc1.h"
 #include "vk_astc_hdr.h"
 #include "vk_tex_internal.h"
 #include "cfg.h"
@@ -25,7 +26,7 @@
 #include <bcdec.h>
 #pragma clang diagnostic pop
 
-typedef struct { const uint8_t *src; uint8_t *dst; uint32_t w, h, rb, bytes; int kind, sgn, hdr; } BcJob;
+typedef struct { const uint8_t *src; uint8_t *dst; uint32_t w, h, rb, bytes; int kind, sgn, astc; } BcJob;
 #define ROWS_PER_ITEM 8u
 
 static void bc_rows(void *ctx, uint32_t item) {
@@ -36,10 +37,15 @@ static void bc_rows(void *ctx, uint32_t item) {
         for (uint32_t bx = 0; bx < (J->w + 3) / 4; bx++) {
             const uint8_t *s = J->src + (size_t)by * J->rb + (size_t)bx * blk;
             uint8_t px[4 * 4 * 8];
-            if (J->hdr) {
+            if (J->astc) {
+                uint8_t *d = J->dst + ((size_t)by * ((J->w + 3) / 4) + bx) * 16;
+                if (J->kind == 1) {
+                    vk_astc_bc1_block(s, d);
+                    continue;
+                }
                 uint16_t rgb[48];
                 bcdec_bc6h_half(s, rgb, 12, 0);
-                vk_astc_hdr_block(rgb, J->dst + ((size_t)by * ((J->w + 3) / 4) + bx) * 16);
+                vk_astc_hdr_block(rgb, d);
                 continue;
             }
             const int pitch = (int)(4 * J->bytes);
@@ -64,7 +70,7 @@ static void bc_rows(void *ctx, uint32_t item) {
 }
 
 void vk_bc_decode(const TexVkFormat *f, const uint8_t *src, uint32_t rb, uint32_t w, uint32_t h, uint8_t *dst) {
-    BcJob j = {src, dst, w, h, rb, f->bc_bytes, f->bc, f->bc_signed, f->bc_hdr};
+    BcJob j = {src, dst, w, h, rb, f->bc_bytes, f->bc, f->bc_signed, f->bc_astc};
     const uint32_t items = ((h + 3) / 4 + ROWS_PER_ITEM - 1) / ROWS_PER_ITEM;
     if ((uint64_t)w * h >= 256u * 256u) tex_par_for(items, bc_rows, &j);
     else for (uint32_t i = 0; i < items; i++) bc_rows(&j, i);
