@@ -13,6 +13,8 @@ fi
 $ADB push "$W"/game/exefs/. "$X/exefs/"
 $ADB push "$W/spirv-opt/shaders.pack" "$X/spirv/shaders.pack"
 $ADB push "$W/pipeline-pairs.bin" "$X/pipeline-pairs.bin"
-$ADB push "$ROOT/android/app/mkw.ini" "$ROOT/android/app/args.txt" "$X/"
+for f in mkw.ini args.txt; do   # the player's own settings stay
+    $ADB shell "[ -s $X/$f ]" || $ADB push "$ROOT/android/app/$f" "$X/"
+done
 $ADB shell "chmod -R a+rwX $X 2>/dev/null; sleep 1; touch $X/spirv/shaders.pack"   # the pack must be newer than its folder
 echo "installed: start 'mkw-recomp'. The first start builds the shaders first (a progress bar). Its log: $X/stderr.txt"
