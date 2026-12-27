@@ -812,6 +812,7 @@ void vk_tex_prefetch_replay(void);           // mkw --replay: guest memory is th
 // (images not bound into pool memory).
 typedef struct {
     uint64_t live, released, own_live, own_released, bytes_live, bytes_released;
+    uint64_t bc_dec_n[8], bc_dec_bytes[8];   // live BC1-7 textures decoded on the CPU, by kind (vk_bcdec.c)
     uint64_t astc_bytes, target_bytes, big_bytes, astc_n, target_n, astc_rgba_bytes;   // astc_rgba: decoded to RGBA8, not BC7   // live own memory: ASTC decoded, render targets
                                                                       // (attachment usage), single images over 64 MiB
     // Own memory of the images that are not render targets, by Vulkan format class (BC1, BC7, other block formats,

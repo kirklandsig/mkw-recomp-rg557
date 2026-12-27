@@ -295,6 +295,7 @@ int vk_texture_census(VkTexCensus *s, int wait) {
         else {
             s->live++, s->own_live += e->alloc != NULL, s->bytes_live += bytes;
             int fmt = e->t.d.format;
+            if (e->f.bc) s->bc_dec_n[e->f.bc & 7]++, s->bc_dec_bytes[e->f.bc & 7] += bytes;
             if (fmt >= 0x79 && fmt <= 0x94) {
                 s->astc_bytes += bytes, s->astc_n += bytes != 0;
                 if (!e->f.astc_bc7) s->astc_rgba_bytes += bytes;

@@ -246,6 +246,13 @@ void vram_log(uint64_t frame) {
            s_live_bytes / M, (long long)phys_backed_n, phys_backed_bytes / M, (long long)phys_failed_n,
            (unsigned long long)t.astc_n, t.astc_bytes / M, t.astc_rgba_bytes / M, (unsigned long long)t.target_n, t.target_bytes / M,
            t.big_bytes / M);
+    if (!c->has_bc) {   // no BC on this GPU
+        char bc[320];
+        int o = 0;
+        for (int k = 1; k < 8; k++)
+            o += snprintf(bc + o, sizeof bc - (size_t)o, " BC%d %llu %.0f MiB", k, (unsigned long long)t.bc_dec_n[k], t.bc_dec_bytes[k] / M);
+        rt_log("mem: vram textures decoded from BC on the CPU:%s", bc);
+    }
     // A second line, so the first keeps its shape for what parses it: sampled images by format class and the share not
     // looked up for 64 / 512 / 4096 submits (epoch = submits so far; the frame above gives submits per frame).
     uint64_t pool_blocks, pool_allocs;
