@@ -66,6 +66,9 @@ int SDL_main(int argc, char **argv) {
     // or in blocks (Mali-G615, 27/12/2026). With the submit's time it stays at one size: 0 and 1 of 600, at the same speed
     // with MKW_FPS=30 (uncapped, the game takes the time for its pace too: vk_exec_xfer.c MKW_REPORT_GPU_END).
     setenv("MKW_REPORT_GPU_END", "0", 0);
+    // Under 14 GB there is one worker, for compilers that take gigabytes a pipeline. Here only the giants do, and those go one
+    // at a time (giant_lock): behind one, the first start's draws waited up to 30 s and two gave up.
+    setenv("MKW_PIPE_WORKERS", "3", 0);
     setenv("MKW_FENCE_EARLY", "1", 0);     // the recording beside the frame before's GPU work: 50.0 -> 36.6 ms a race frame (26/12/2026)
     struct rlimit nf;
     if (!getrlimit(RLIMIT_NOFILE, &nf)) nf.rlim_cur = nf.rlim_max, setrlimit(RLIMIT_NOFILE, &nf);
