@@ -137,12 +137,16 @@ static int bind_pool_memory(VkCtx *c, Tex *e, VkImage img) {
     // 0x2e0170 bytes for NVN's 0x204000, and the minimap's depth wrote into its colour target at +0x204200 (#365,
     // diagnosed by elenotrindade). A depth or stencil image is not read through other formats in that memory, so it
     // gets its own; a colour one stays bound, as the game may alias it. MKW_POOL_SPILL=1 binds them all as before.
+    // On Mali the colour ones too: their compressed layout is no other image's to read, and a small one is mostly past its
+    // storage. The 15x8 RGBA16F at the end of the bloom takes 0x940 bytes for NVN's 0x400: what came after wrote into it, a
+    // white picture but for its first texels (Choco Mountain on a Mali-G615, 27/12/2026).
     static int spill_env = -1;
     static volatile int32_t n_spill;
     if (spill_env < 0) spill_env = cfg_get("MKW_POOL_SPILL") && atoi(cfg_get("MKW_POOL_SPILL"));
-    if ((e->f.depth || e->f.stencil) && req.size > e->t.L.size && !spill_env) {
-        log_limited(&n_spill, "vk_tex: depth %#llx %ux%u fmt %#x takes %#llx bytes for NVN's %#llx: own memory "
-                    "(MKW_POOL_SPILL)", (unsigned long long)e->pub.addr, e->key.d.width, e->key.d.height,
+    const int mali = c->props.vendorID == 0x13b5;
+    if ((e->f.depth || e->f.stencil || mali) && req.size > e->t.L.size && !spill_env) {
+        log_limited(&n_spill, "vk_tex: %s %#llx %ux%u fmt %#x takes %#llx bytes for NVN's %#llx: own memory "
+                    "(MKW_POOL_SPILL)", e->f.depth || e->f.stencil ? "depth" : "colour", (unsigned long long)e->pub.addr, e->key.d.width, e->key.d.height,
                     e->key.d.format, (unsigned long long)req.size, (unsigned long long)e->t.L.size);
         return 0;
     }
