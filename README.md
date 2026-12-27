@@ -1,13 +1,13 @@
 # Mario Kart World on Android: native port for the Anbernic RG557 and MediaTek Dimensity 8000 series
 
 *Mario Kart World* (Switch 2) running **natively, without an emulator**, on Android handhelds with a MediaTek Dimensity 8000-series
-chip and Mali graphics. It is a fork of [mkw-recomp](https://github.com/adriadam10/mkw-recomp), tuned for the **Anbernic RG557
+chip and Mali graphics. It is built on [mkw-recomp](https://github.com/adriadam10/mkw-recomp) and tuned for the **Anbernic RG557
 (Dimensity 8300, Mali-G615)**.
 
 > **Work in progress.** Races run close to 30 fps on the RG557 at 960x540 (with dips to 27-28), but long sessions can run out of memory, and controls, sound and saving are barely tested. Read the [known problems](android/README.md#known-problems) first.
 > There is no APK to download: it would contain the game. You build it from your own dump.
 
-**[Build it and try it](android/README.md)** · [Report a problem](https://github.com/kirklandsig/mkw-recomp/issues) ·
+**[Build it and try it](android/README.md)** · [Report a problem](https://github.com/kirklandsig/mkw-recomp-rg557/issues) ·
 [The main project, for PC](https://github.com/adriadam10/mkw-recomp)
 
 ## Which devices
@@ -22,7 +22,7 @@ Only the RG557 has been tested. The rest of this table is what the chips' specif
 | Dimensity 8000, 8100, 8200 | Cortex-A78 + A55 | Mali-G610 MC6 | Not tested; slower, older graphics |
 
 Whatever the chip, it needs **12 GB of memory**, Android 13 or newer and a Vulkan 1.3 driver. The code is built for ARMv8.2, which
-all of these have. If you try one of the others, please [say how it went](https://github.com/kirklandsig/mkw-recomp/issues).
+all of these have. If you try one of the others, please [say how it went](https://github.com/kirklandsig/mkw-recomp-rg557/issues).
 
 ## What is tuned for these chips
 
