@@ -64,14 +64,9 @@ void gfx_window_mark_dirty(void) { plat_xchg32(&g_dirty, 1); }
 
 #ifdef __ANDROID__
 // The system takes the window's surface away while the app is behind another one or the device sleeps, and gives a new
-// one after it. The game is suspended meanwhile as behind the console's HOME menu; the next present makes the Vulkan
-// surface again (surface_again). On SDL's event thread, inside its handling of the pause: it blocks until the return.
+// one after it. The game is suspended meanwhile as behind the console's HOME menu (gfx_window_background); the next
+// present makes the Vulkan surface again (surface_again).
 static volatile int32_t g_surface_lost;
-void gfx_window_background(int in) {
-    if (in) plat_xchg32(&g_surface_lost, 1);
-    int suspended = gfx_window_pause(in);
-    rt_log("gfx: the app is %s%s", in ? "in the background" : "back", in && !suspended ? ", the game runs on" : "");
-}
 #endif
 
 uint64_t gfx_frame_next(void) { return vk_be_next_frame_id(); }
@@ -90,12 +85,13 @@ void gfx_window_focus_changed(int in) {
 // The pause key (core/hacks/pause.c) is a second hold of the same kind, one that always asks for the suspension, as an
 // emulator's pause: the game hears HOME, waits in its present and the audio renderer stops (audren.c), unless the game
 // asked to be only notified (online), when it runs on out of focus and silent, as behind the console's HOME menu. The
-// two holds add up: the plugin's ending keeps a pause, and the other way round. hold_lock orders the two callers.
-static volatile int32_t g_focus_hold, g_hold_suspend, g_paused;
+// holds add up: the plugin's ending keeps a pause, and the other way round. hold_lock orders the callers.
+// The app behind another one (g_background, Android) is a third, as the pause key's: a pause is still one after it.
+static volatile int32_t g_focus_hold, g_hold_suspend, g_paused, g_background;
 static PlatMutex hold_lock = PLAT_MUTEX_INIT;
 static int focus_hold_apply(void) {
-    int out = g_focus_hold || g_paused, suspend = g_paused || (g_focus_hold && g_hold_suspend);
-    return oe_hold_focus(out, suspend);
+    int stop = g_paused || g_background;
+    return oe_hold_focus(stop || g_focus_hold, stop || (g_focus_hold && g_hold_suspend));
 }
 int gfx_window_focus_hold(int out, int suspend) {
     out = out != 0;
@@ -107,16 +103,25 @@ int gfx_window_focus_hold(int out, int suspend) {
     plat_mutex_unlock(&hold_lock);
     return r;
 }
-int gfx_window_pause(int on) {
-    on = on != 0;
+static int hold_set(volatile int32_t *hold, int on) {
     plat_mutex_lock(&hold_lock);
-    plat_xchg32(&g_paused, on);
+    plat_xchg32(hold, on != 0);
     int r = focus_hold_apply();
     plat_mutex_unlock(&hold_lock);
     return r;
 }
+int gfx_window_pause(int on) { return hold_set(&g_paused, on); }
 int gfx_window_paused(void) { return g_paused; }
-int gfx_window_focus_held(void) { return g_focus_hold || g_paused; }
+int gfx_window_focus_held(void) { return g_focus_hold || g_paused || g_background; }
+
+#ifdef __ANDROID__
+// On SDL's event thread, inside its handling of the pause: it blocks until the return.
+void gfx_window_background(int in) {
+    if (in) plat_xchg32(&g_surface_lost, 1);
+    int suspended = hold_set(&g_background, in);
+    rt_log("gfx: the app is %s%s", in ? "in the background" : "back", in && !suspended ? ", the game runs on" : "");
+}
+#endif
 
 // The window was closed: the process ends with it, as in MNG, once a save Commit still running in the background is
 // done. then: what comes after that end (main.c), the start screen again (the native overlay's Close game) or the
@@ -739,16 +744,21 @@ static void free_capture(void) {
     g_cap_valid = 0;
 }
 
-// The swapchain and the surface go (g_pl held, the device idle).
-static void surface_drop(VkCtx *c) {
+// Swapchain sc goes, with what its images had (g_pl held, the device idle).
+static void swapchain_drop(VkCtx *c, VkSwapchainKHR sc) {
     for (uint32_t i = 0; i < g_sc_n; i++) {
         vkDestroySemaphore(c->device, g_render_done[i], NULL);
         if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
         g_sc_view[i] = VK_NULL_HANDLE;
     }
-    vk_lat_swapchain(1, VK_NULL_HANDLE);
     // (hold released after: left on, the present-wait thread slept through every later swapchain; PR 462 review)
-    if (g_sc) pw_hold(1), vk_rfx_swapchain_destroying(g_sc), vkDestroySwapchainKHR(c->device, g_sc, NULL), pw_hold(0);
+    if (sc) pw_hold(1), vk_rfx_swapchain_destroying(sc), vkDestroySwapchainKHR(c->device, sc, NULL), pw_hold(0);
+}
+
+// The swapchain and the surface go (g_pl held, the device idle).
+static void surface_drop(VkCtx *c) {
+    vk_lat_swapchain(1, VK_NULL_HANDLE);
+    swapchain_drop(c, g_sc);
     vk_lat_swapchain(0, VK_NULL_HANDLE);
     if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
     g_sc = VK_NULL_HANDLE, g_surface = VK_NULL_HANDLE, g_sc_n = 0;
@@ -765,7 +775,7 @@ static int surface_again(void) {
     vk_queue_unlock();
     surface_drop(c);
     g_surface = wsys_surface(c->instance);
-    rt_log("gfx: the window's surface was %s", g_surface ? "made again" : "not there yet");
+    if (g_surface) rt_log("gfx: the window's surface was made again");   // (make_surface reports a failure)
     return g_surface != VK_NULL_HANDLE;
 }
 #endif
@@ -845,12 +855,7 @@ static int create_swapchain(void) {
         vk_queue_unlock();
         return 0;
     }
-    for (uint32_t i = 0; i < g_sc_n; i++) {
-        vkDestroySemaphore(c->device, g_render_done[i], NULL);
-        if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
-        g_sc_view[i] = VK_NULL_HANDLE;
-    }
-    if (old) pw_hold(1), vk_rfx_swapchain_destroying(old), vkDestroySwapchainKHR(c->device, old, NULL), pw_hold(0);
+    swapchain_drop(c, old);
     vk_rfx_swapchain_created(g_sc);
     gfx_hdr_metadata(g_sc);
     g_sc_fmt = sf.format;
@@ -1239,10 +1244,7 @@ static int present_image(VkImage src, int layers, VkImageLayout layout, VkFormat
     if (defer != 2 || g_flip_n >= g_ahead) flip_locked();   // (no more acquired images than the swapchain spares)
     if (gfx_hdr_cfg_changed()) plat_xchg32(&g_dirty, 1);   // MKW_HDR switched in the menu: HDR10 or SDR from now on
 #ifdef __ANDROID__
-    if (!wsys_minimized() && plat_xchg32(&g_surface_lost, 0) && !surface_again()) {
-        plat_xchg32(&g_surface_lost, 1);
-        goto out;
-    }
+    if (!wsys_minimized() && (plat_xchg32(&g_surface_lost, 0) || !g_surface) && !surface_again()) goto out;
 #endif
     if (!g_sc || plat_cas32(&g_dirty, 0, 0)) {
         if (!wsys_minimized() && !create_swapchain() && !g_sc) goto out;

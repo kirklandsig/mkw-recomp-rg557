@@ -468,10 +468,10 @@ static void window_main(void *arg) {
         g_ev_base = SDL_RegisterEvents(EV_COUNT);
         rt_log("gfx: SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
                SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()), SDL_GetCurrentVideoDriver());
-    }
 #ifdef __ANDROID__
-    if (g_video_ok) SDL_AddEventWatch(lifecycle, NULL);
+        SDL_AddEventWatch(lifecycle, NULL);
 #endif
+    }
     plat_event_set(&g_video_ready);
     if (!g_video_ok) return;
     for (;;) {
