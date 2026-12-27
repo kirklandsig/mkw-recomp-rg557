@@ -10,6 +10,7 @@ The Android build, in the order they run ([android/README.md](../README.md) says
 | `prepare.sh` | From your copy of the game: program files, C, shaders as SPIR-V |
 | `lane16.py` | The four compute programs that index by the console's lane number, for GPUs with 16 lanes a subgroup |
 | `build.sh` | `libmain.so` (the runtime) and `libmkwgame.so` (the game's code) |
+| `embed.py` | The fonts and the changelog as lists of bytes, for the NDK's compiler, which has no `#embed`; `build.sh` calls it |
 | `gen_native_patches.py` | `guest_native_patches.h`, the code patches as a table for `runtime/cpu/guest_native.c` |
 | `game_lib.py` | Links `libmkwgame.so` |
 | `package.sh` | The APK, without Gradle |

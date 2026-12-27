@@ -8,6 +8,7 @@ cd "$ROOT"
 if [ "$WHAT" != game ]; then
     say "the runtime"
     mkdir -p "$W/obj-rt/rt"
+    "$PY" android/scripts/embed.py "$W/obj-rt/rt/embed"
     "$PY" android/scripts/gen_native_patches.py "$W/generated/layout.json" "$W/obj-rt/rt/guest_native_patches.h"
     "$PY" tools/build/build.py --arch aarch64 --dist --runtime-only --exefs "$W/game/exefs" --out "$W/obj-rt" ${RT_PGO:+--rt-pgo "$RT_PGO"} --dry-run > "$W/obj-rt/dry.log"
     ninja -f "$W/obj-rt/build.ninja" -j "$J"
