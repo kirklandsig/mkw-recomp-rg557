@@ -29,6 +29,7 @@ int gfx_hdr_cfg_changed(void);             // MKW_HDR differs from the one the s
 // ---- what gfx_present.c provides the back end
 void gfx_window_mark_dirty(void);          // the window changed size: the next present rebuilds the swapchain
 void gfx_window_focus_changed(int in);     // the window gained (1) or lost (0) the focus
+void gfx_window_background(int in);        // Android: the app went behind another one or to sleep (1), or is back (0)
 void gfx_window_closed(void);              // the player closed the window: saves, then ends the process
 void gfx_window_closed_to_start(void);     // Close game: the same, and the start screen comes back (main.c)
 void gfx_window_closed_restart(void);      // Restart game: the same, and the game starts again (main.c)

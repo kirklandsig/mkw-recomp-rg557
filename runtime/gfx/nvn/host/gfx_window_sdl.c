@@ -419,6 +419,16 @@ static const char *steam_video_driver(void) {
     return drv;
 }
 
+#ifdef __ANDROID__
+// SDL tells these only to a watcher: its event loop blocks from the pause to the return.
+static bool SDLCALL lifecycle(void *arg, SDL_Event *e) {
+    (void)arg;
+    if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) gfx_window_background(1);
+    else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) gfx_window_background(0);
+    return true;
+}
+#endif
+
 static void window_main(void *arg) {
     (void)arg;
     g_window_tid = plat_thread_id();
@@ -459,6 +469,9 @@ static void window_main(void *arg) {
         rt_log("gfx: SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
                SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()), SDL_GetCurrentVideoDriver());
     }
+#ifdef __ANDROID__
+    if (g_video_ok) SDL_AddEventWatch(lifecycle, NULL);
+#endif
     plat_event_set(&g_video_ready);
     if (!g_video_ok) return;
     for (;;) {
@@ -569,7 +582,11 @@ static void make_surface(void *arg) {
 
 VkSurfaceKHR wsys_surface(VkInstance inst) {
     SurfaceReq r = {inst, VK_NULL_HANDLE};
+#ifdef __ANDROID__   // no thread of its own needed there, and the window's one may be blocked by the app's pause
+    make_surface(&r);
+#else
     run_on_window(make_surface, &r);
+#endif
     return r.surface;
 }
 

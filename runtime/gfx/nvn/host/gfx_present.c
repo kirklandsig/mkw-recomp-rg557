@@ -62,6 +62,18 @@ static int g_started;
 
 void gfx_window_mark_dirty(void) { plat_xchg32(&g_dirty, 1); }
 
+#ifdef __ANDROID__
+// The system takes the window's surface away while the app is behind another one or the device sleeps, and gives a new
+// one after it. The game is suspended meanwhile as behind the console's HOME menu; the next present makes the Vulkan
+// surface again (surface_again). On SDL's event thread, inside its handling of the pause: it blocks until the return.
+static volatile int32_t g_surface_lost;
+void gfx_window_background(int in) {
+    if (in) plat_xchg32(&g_surface_lost, 1);
+    int suspended = gfx_window_pause(in);
+    rt_log("gfx: the app is %s%s", in ? "in the background" : "back", in && !suspended ? ", the game runs on" : "");
+}
+#endif
+
 uint64_t gfx_frame_next(void) { return vk_be_next_frame_id(); }
 
 // The window gained or lost the focus: the game hears it as nn::oe's focus state and a notification message, from
@@ -727,6 +739,37 @@ static void free_capture(void) {
     g_cap_valid = 0;
 }
 
+// The swapchain and the surface go (g_pl held, the device idle).
+static void surface_drop(VkCtx *c) {
+    for (uint32_t i = 0; i < g_sc_n; i++) {
+        vkDestroySemaphore(c->device, g_render_done[i], NULL);
+        if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
+        g_sc_view[i] = VK_NULL_HANDLE;
+    }
+    vk_lat_swapchain(1, VK_NULL_HANDLE);
+    // (hold released after: left on, the present-wait thread slept through every later swapchain; PR 462 review)
+    if (g_sc) pw_hold(1), vk_rfx_swapchain_destroying(g_sc), vkDestroySwapchainKHR(c->device, g_sc, NULL), pw_hold(0);
+    vk_lat_swapchain(0, VK_NULL_HANDLE);
+    if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
+    g_sc = VK_NULL_HANDLE, g_surface = VK_NULL_HANDLE, g_sc_n = 0;
+}
+
+#ifdef __ANDROID__
+// The surface of a window the system has replaced, made again with nothing of the old one left (one window takes one
+// swapchain at a time). g_pl held; 0 while there is no window yet.
+static int surface_again(void) {
+    VkCtx *c = vk_ctx();
+    flip_locked();
+    vk_queue_lock();
+    vkDeviceWaitIdle(c->device);
+    vk_queue_unlock();
+    surface_drop(c);
+    g_surface = wsys_surface(c->instance);
+    rt_log("gfx: the window's surface was %s", g_surface ? "made again" : "not there yet");
+    return g_surface != VK_NULL_HANDLE;
+}
+#endif
+
 // Returns 1 with a usable swapchain, 0 when the window has no area (minimised). Called with g_pl held.
 static int create_swapchain(void) {
     flip_locked();   // the acquired image goes out before its swapchain is replaced
@@ -1195,6 +1238,12 @@ static int present_image(VkImage src, int layers, VkImageLayout layout, VkFormat
     plat_rmutex_lock(&g_pl);
     if (defer != 2 || g_flip_n >= g_ahead) flip_locked();   // (no more acquired images than the swapchain spares)
     if (gfx_hdr_cfg_changed()) plat_xchg32(&g_dirty, 1);   // MKW_HDR switched in the menu: HDR10 or SDR from now on
+#ifdef __ANDROID__
+    if (!wsys_minimized() && plat_xchg32(&g_surface_lost, 0) && !surface_again()) {
+        plat_xchg32(&g_surface_lost, 1);
+        goto out;
+    }
+#endif
     if (!g_sc || plat_cas32(&g_dirty, 0, 0)) {
         if (!wsys_minimized() && !create_swapchain() && !g_sc) goto out;
     }
@@ -1580,18 +1629,9 @@ void gfx_window_release_vk(void) {
             vkDestroySemaphore(c->device, g_acquire[i], NULL);
             vkDestroyFence(c->device, g_fence[i], NULL);
         }
-        for (uint32_t i = 0; i < g_sc_n; i++) {
-            vkDestroySemaphore(c->device, g_render_done[i], NULL);
-            if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
-            g_sc_view[i] = VK_NULL_HANDLE;
-        }
         if (g_pool) vkDestroyCommandPool(c->device, g_pool, NULL);
-        vk_lat_swapchain(1, VK_NULL_HANDLE);
-        // (hold released after: left on, the present-wait thread slept through every later swapchain; PR 462 review)
-        if (g_sc) pw_hold(1), vk_rfx_swapchain_destroying(g_sc), vkDestroySwapchainKHR(c->device, g_sc, NULL), pw_hold(0);
-        vk_lat_swapchain(0, VK_NULL_HANDLE);
-        if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
-        g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;
+        g_pool = VK_NULL_HANDLE;
+        surface_drop(c);
         g_last_cw = g_last_ch = g_last_fit_w = 0;
         g_started = 0;     // the window and its thread stay; the next gfx_window_start makes a new surface
     }

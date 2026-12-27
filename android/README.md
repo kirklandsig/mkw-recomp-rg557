@@ -28,7 +28,6 @@ No other device was tried. The driver must be Vulkan 1.3; no mesh shaders, BC te
   frames over 100 ms a quarter were loading textures.
 - **Memory**: nearly all of it is used. An earlier version was ended by Android after 19 minutes; this one was still running
   then, when the test was stopped.
-- **Sleep and leaving the app**: the race goes on without a picture, and the picture may not come back. Being worked on.
 - Little free memory: a device with 8 GB will most likely not get through a race's load.
 - 30 very large compute programs are not built for this GPU (`MKW_GIANT_CS`); no race so far asked for one, and what they
   draw or compute would be missing.
