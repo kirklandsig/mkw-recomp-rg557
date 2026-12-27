@@ -8,7 +8,6 @@ Usage: uv run pytest tests/runtime/gfx/vk/tex/test_vk_astc_bc1.py
 from __future__ import annotations
 
 from pathlib import Path
-import subprocess
 
 import pytest
 
@@ -24,19 +23,11 @@ HARNESS = r"""
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef __clang__
-static uint64_t bitreverse(uint64_t x) {
-    uint64_t r = 0;
-    for (int i = 0; i < 64; i++) r |= (x >> i & 1) << (63 - i);
-    return r;
-}
-#define __builtin_bitreverse64 bitreverse
-#endif
-bool astc_decode_block(const uint8_t block[16], uint32_t bw, uint32_t bh, bool srgb, uint8_t *out);
-bool astc_block_alpha_one(const uint8_t block[16], uint32_t bw, uint32_t bh);
-void astc_decode_ldr(const uint8_t *blocks, uint32_t width, uint32_t height, uint32_t bw, uint32_t bh, bool srgb, uint8_t *out);
-#include "bc1.inc"
 #include "astc.inc"
+#ifndef __clang__
+#define __builtin_bitreverse64 bitrev64
+#endif
+#include "bc1.inc"
 
 // The block's 16 texels as RGBA8, from BC1's definition.
 static void decode(const uint8_t b[8], int px[16][4]) {
@@ -102,6 +93,6 @@ def exe(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.mark.parametrize(("kind", "transparent"), [(0, 0), (1, 0), (2, 1), (3, 1)])
 def test_a_block_keeps_its_colours_and_alpha(exe: Path, kind: int, transparent: int) -> None:
-    r = subprocess.run([str(exe), str(kind)], capture_output=True, text=True, timeout=30)
+    r = srccut.run(exe, str(kind))
     assert r.returncode == 0, r.stdout + r.stderr
     assert r.stdout.strip() == f"alpha 0 transparent {transparent} within 2"

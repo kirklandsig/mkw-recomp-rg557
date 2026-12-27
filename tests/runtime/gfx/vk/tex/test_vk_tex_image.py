@@ -89,6 +89,7 @@ typedef struct {
     struct { uint32_t vendorID; VkPhysicalDeviceType deviceType; } props;
     struct { uint32_t memoryHeapCount; struct { uint64_t size; VkMemoryHeapFlags flags; } memoryHeaps[2]; } mem_props;
 } VkCtx;
+#define vk_mali(p) ((p)->vendorID == 0x13b5)
 typedef struct { int astc_bc7, alpha_one; VkFormat vk; } TexVkFormat;
 typedef struct { int listed; VkFormat format, twin; } VkTexImage;
 enum {
@@ -339,14 +340,14 @@ def test_tex_quality_drop_auto_asks_the_gpu(exe: Path) -> None:
 # (allocations in MiB, w, h, levels, astc_bc7), in order: one level less past 85%, whole again below 80%
 PRESSURE = [
     (500, 2048, 2048, 12, 1),
-    (851, 2048, 2048, 12, 1),   # past 85%: one level less
-    (950, 512, 512, 10, 1),     # under 1024 texels: whole
-    (950, 4096, 4096, 13, 1),   # 4096 and up: whole (sparse copy sources)
-    (950, 2048, 2048, 12, 0),   # not re-encoded ASTC: whole
-    (820, 2048, 2048, 12, 1),   # between 80% and 85%: still one less
-    (799, 2048, 2048, 12, 1),   # below 80%: whole again
-    (849, 2048, 2048, 12, 1),   # and stays whole up to 85%
-    (950, 1024, 32, 11, 1),     # past 85% again, but a level of 32 texels stays
+    (851, 2048, 2048, 12, 1),  # past 85%: one level less
+    (950, 512, 512, 10, 1),  # under 1024 texels: whole
+    (950, 4096, 4096, 13, 1),  # 4096 and up: whole (sparse copy sources)
+    (950, 2048, 2048, 12, 0),  # not re-encoded ASTC: whole
+    (820, 2048, 2048, 12, 1),  # between 80% and 85%: still one less
+    (799, 2048, 2048, 12, 1),  # below 80%: whole again
+    (849, 2048, 2048, 12, 1),  # and stays whole up to 85%
+    (950, 1024, 32, 11, 1),  # past 85% again, but a level of 32 texels stays
     (950, 2048, 2048, 12, 1),
 ]
 

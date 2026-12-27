@@ -328,7 +328,7 @@ void pairs_prewarm(void) {
                 cs_giant++;
                 continue;
             }
-            const int huge = vk_ctx()->props.vendorID == 0x13b5 && words > GIANT_WORDS;   // a minute in the compiler, once
+            const int huge = vk_mali(&vk_ctx()->props) && words > GIANT_WORDS;   // a minute in the compiler, once
             cs_huge += huge;
             int heavy = huge || cs_barriers(cs) >= CS_HEAVY_BARRIERS;
             for (uint32_t first = 0; first < (gfx_shader_first_store(cs, 0) ? 3u : 1u) && nj < cap; first++) {

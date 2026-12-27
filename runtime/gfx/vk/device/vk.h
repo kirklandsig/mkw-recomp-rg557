@@ -142,6 +142,8 @@ static inline int vk_amd_polaris(const VkPhysicalDeviceProperties *p) {
 static inline int vk_intel_frozen(const VkPhysicalDeviceProperties *p) {
     return p->vendorID == 0x8086 && p->apiVersion <= VK_MAKE_API_VERSION(0, 1, 3, 215);
 }
+
+static inline int vk_mali(const VkPhysicalDeviceProperties *p) { return p->vendorID == 0x13b5; }
 void vk_caps_features(VkPhysicalDeviceFeatures *f);   // before vkCreateDevice (MKW_VK_NO_FLOAT64 clears shaderFloat64)
 // Before vkCreateDevice, with the driver's graphics pipeline library feature and properties: sets vk_caps.gpl,
 // 1 = enable the extensions (VK_KHR_pipeline_library, VK_EXT_graphics_pipeline_library) and the feature. driver_version

@@ -22,11 +22,12 @@ static const uint8_t trits[243] = {
     28, 29, 30, 60, 61, 62, 92, 93, 94, 156, 157, 158, 188, 189, 190, 220, 221, 222, 31, 63, 95, 159, 191, 223, 124, 125, 126,
 };
 
+// n trits; t has zeros up to the next multiple of five.
 static uint64_t pack_trits(const uint8_t *t, int n) {
     uint64_t out = 0;
     for (int i = 0, at = 0; i < n; i += 5, at += 8) {
         unsigned v = 0;
-        for (int k = i + 4 < n ? i + 4 : n - 1; k >= i; k--) v = v * 3 + t[k];
+        for (int k = 4; k >= 0; k--) v = v * 3 + t[i + k];
         out |= (uint64_t)trits[v] << at;
     }
     return out;
@@ -36,49 +37,34 @@ void vk_astc_bc1_block(const uint8_t bc[8], uint8_t out[16]) {
     uint16_t c[2];
     uint32_t idx;
     memcpy(c, bc, 4), memcpy(&idx, bc + 4, 4);
-    uint32_t v[2][3], sum[2];
+    // clear: transparent texels, the ends in 7 bits; four colours, or one, whatever the weights; else three
+    const uint32_t lo = idx & 0x55555555, hi = idx >> 1 & 0x55555555;
+    const int clear = c[0] <= c[1] && (lo & hi), four = !clear && c[0] >= c[1], bits = 8 - clear;
+    uint32_t v[2][3], sum[2] = {0};
     for (int k = 0; k < 2; k++) {
         const uint32_t r = c[k] >> 11, g = c[k] >> 5 & 63, b = c[k] & 31;
         v[k][0] = r << 3 | r >> 2, v[k][1] = g << 2 | g >> 4, v[k][2] = b << 3 | b >> 2;
-        sum[k] = v[k][0] + v[k][1] + v[k][2];
+        for (int j = 0; j < 3; j++) v[k][j] >>= clear, sum[k] += clear ? v[k][j] << 1 | v[k][j] >> 6 : v[k][j];
     }
+    const int swap = sum[1] < sum[0];   // the decoder reads ends in falling order as another mode
+    const uint32_t *a = v[swap], *b = v[!swap];
     // bits 0-10 the block mode (4x4 weights), 11-12 one partition, 13-16 the endpoint mode, from 17 the ends, component by
     // component; the weights from bit 127 down
-    const uint32_t lo = idx & 0x55555555, hi = idx >> 1 & 0x55555555;
-    uint64_t q0, q1;
-    if (c[0] > c[1] || !(lo & hi)) {
-        const int swap = sum[1] < sum[0];   // the decoder reads ends in falling order as another mode
-        const uint32_t *a = v[swap], *b = v[!swap];
-        q0 = 8ull << 13 | (uint64_t)a[0] << 17 | (uint64_t)b[0] << 25 | (uint64_t)a[1] << 33 | (uint64_t)b[1] << 41 |
-             (uint64_t)a[2] << 49 | (uint64_t)(b[2] & 0x7f) << 57;
-        if (c[0] > c[1]) {   // four colours: 0, 1, 2, 3 are the weights 0, 3, 1, 2
-            const uint32_t w = lo << 1 | (lo ^ hi);
-            q0 |= 0x42, q1 = __builtin_bitreverse64(swap ? ~w : w);
-        } else {             // three: 0, 1, 2 are the weights 0, 2, 1
-            uint8_t t[16];
-            for (int i = 0; i < 16; i++) {
-                const int x = idx >> 2 * i & 3, w = x ? 3 - x : 0;
-                t[i] = (uint8_t)(swap ? 2 - w : w);
-            }
-            q0 |= 0x51, q1 = __builtin_bitreverse64(pack_trits(t, 16));
-        }
-        q1 |= b[2] >> 7;
-    } else {   // transparent texels: alpha 0 to 255 in a plane of its own, the ends in 7 bits
-        for (int k = 0; k < 2; k++) {
-            sum[k] = 0;
-            for (int j = 0; j < 3; j++) v[k][j] >>= 1, sum[k] += v[k][j] << 1 | v[k][j] >> 6;
-        }
-        const int swap = sum[1] < sum[0];
-        const uint32_t *a = v[swap], *b = v[!swap];
-        uint8_t t[32];
+    uint64_t q0 = four ? 0x42 | 8 << 13 : clear ? 0x451 | 12 << 13 : 0x51 | 8 << 13;
+    uint64_t q1 = clear ? 127 << 2 | 3 << 10 : b[2] >> 7;   // alpha's ends 0 and 255; bits 74-75: the second plane is alpha's
+    for (int j = 0; j < 3; j++) q0 |= (uint64_t)a[j] << (17 + 2 * bits * j) | (uint64_t)b[j] << (17 + 2 * bits * j + bits);
+    if (four) {   // 0, 1, 2, 3 are the weights 0, 3, 1, 2
+        const uint32_t w = lo << 1 | (lo ^ hi);
+        q1 |= __builtin_bitreverse64(swap ? ~w : w);
+    } else {      // 0, 1, 2 are the weights 0, 2, 1; 3 is transparent, its alpha 0 in the second plane
+        static const uint8_t wt[4] = {0, 2, 1, 1};
+        uint8_t t[35] = {0};
         for (int i = 0; i < 16; i++) {
-            const int x = idx >> 2 * i & 3, w = x == 3 ? 1 : x ? 3 - x : 0;
-            t[2 * i] = (uint8_t)(swap ? 2 - w : w), t[2 * i + 1] = x == 3 ? 0 : 2;
+            const int x = idx >> 2 * i & 3;
+            t[i << clear] = (uint8_t)(swap ? 2 - wt[x] : wt[x]);
+            if (clear) t[2 * i + 1] = x == 3 ? 0 : 2;
         }
-        const uint64_t hi_a = 127ull;   // alpha's ends: 0 and 255
-        q0 = 0x451 | 12ull << 13 | (uint64_t)a[0] << 17 | (uint64_t)b[0] << 24 | (uint64_t)a[1] << 31 | (uint64_t)b[1] << 38 |
-             (uint64_t)a[2] << 45 | (uint64_t)b[2] << 52;
-        q1 = hi_a << 2 | __builtin_bitreverse64(pack_trits(t, 32)) | 3ull << 10;   // bits 74-75: the second plane is alpha's
+        q1 |= __builtin_bitreverse64(pack_trits(t, 16 << clear));
     }
     memcpy(out, &q0, 8), memcpy(out + 8, &q1, 8);
 }

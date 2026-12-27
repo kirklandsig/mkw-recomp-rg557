@@ -39,13 +39,9 @@ static void bc_rows(void *ctx, uint32_t item) {
             uint8_t px[4 * 4 * 8];
             if (J->astc) {
                 uint8_t *d = J->dst + ((size_t)by * ((J->w + 3) / 4) + bx) * 16;
-                if (J->kind == 1) {
-                    vk_astc_bc1_block(s, d);
-                    continue;
-                }
                 uint16_t rgb[48];
-                bcdec_bc6h_half(s, rgb, 12, 0);
-                vk_astc_hdr_block(rgb, d);
+                if (J->kind == 1) vk_astc_bc1_block(s, d);
+                else bcdec_bc6h_half(s, rgb, 12, 0), vk_astc_hdr_block(rgb, d);
                 continue;
             }
             const int pitch = (int)(4 * J->bytes);

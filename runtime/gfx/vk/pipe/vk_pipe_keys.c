@@ -388,20 +388,18 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
 // Takes a job no worker has yet out of the draw queue; 0: it is not there. Caller holds P.lock.
 static int job_unlink(Job *j) {
     if (!j || j->worker >= 0 || j->low) return 0;
-    if (A.head == j) {
-        if (!(A.head = j->next)) A.tail = NULL;
-        return 1;
-    }
-    Job *q = A.head;
-    while (q && q->next != j) q = q->next;
+    Job *prev = NULL, *q = A.head;
+    while (q && q != j) prev = q, q = q->next;
     if (!q) return 0;
-    if (!(q->next = j->next)) A.tail = q;
+    if (prev) prev->next = j->next;
+    else A.head = j->next;
+    if (A.tail == j) A.tail = prev;
     return 1;
 }
 
 // The job of a draw that waits goes to the head of the draw queue: without pipeline libraries (Mali) nothing else puts it
-// ahead, and on a course's first visit it stood behind ~50 draws that are skipped meanwhile, 7 to 10 s with the one worker
-// of a 12 GB device (DK Jungle on a Mali-G615, 27/12/2026). Caller holds P.lock.
+// ahead, and on a course's first visit it stood behind ~50 draws that are skipped meanwhile, 7 to 10 s with one
+// worker (DK Jungle on a Mali-G615, 27/12/2026). Caller holds P.lock.
 static void job_first(Job *j) {
     if (!job_unlink(j)) return;
     if (!(j->next = A.head)) A.tail = j;
@@ -964,7 +962,7 @@ void prebuild_start(void) {
 // words) reads the light probes for every character and item and writes their ambient light, eight vectors an object:
 // without it their shaded side is black (RG557, 27/12/2026).
 int cs_left_out(const GfxShader *cs, uint64_t words) {
-    if (vk_ctx()->props.vendorID != 0x13b5 || words <= CS_MALI_WORDS) return 0;
+    if (!vk_mali(&vk_ctx()->props) || words <= CS_MALI_WORDS) return 0;
     const char *e = cfg_get("MKW_GIANT_CS");
     const uint8_t *k = gfx_shader_key(cs);
     char h[9];
@@ -1014,7 +1012,7 @@ static VkPipeline compute_create(const GfxShader *cs, const Layout *l, uint32_t 
         rt_log("compute build: %02x%02x%02x%02x%02x%02x%02x%02x words %llu first %u thread %d", k[0], k[1], k[2], k[3], k[4], k[5], k[6],
                k[7], (unsigned long long)words, first, (int)gettid());
     }
-    const int giant = words > GIANT_WORDS && vk_ctx()->props.vendorID == 0x13b5;
+    const int giant = words > GIANT_WORDS && vk_mali(&vk_ctx()->props);
     const double g0 = now_ms();
     if (giant) {
         plat_mutex_lock(&giant_lock);

@@ -148,29 +148,27 @@ int tex_vk_format(int nvn_format, TexVkFormat *o) {
     o->note = r->note;
     memcpy(o->chan, r->chan, sizeof o->chan);
     if (o->vk >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && o->vk <= VK_FORMAT_BC7_SRGB_BLOCK && vk_ctx() && !vk_ctx()->has_bc) {
-        static const struct { uint8_t bc, bytes, sgn, one; VkFormat vk; } to[] = {   // from BC1_RGB_UNORM on
+        // from BC1_RGB_UNORM on; astc: written as ASTC 4x4 instead where the GPU samples it (RGB BC1's fourth colour is black,
+        // not on the line between the two)
+        static const struct { uint8_t bc, bytes, sgn, one; VkFormat vk, astc; } to[] = {
             {1, 4, 0, 1, VK_FORMAT_R8G8B8A8_UNORM}, {1, 4, 0, 1, VK_FORMAT_R8G8B8A8_SRGB},
-            {1, 4, 0, 0, VK_FORMAT_R8G8B8A8_UNORM}, {1, 4, 0, 0, VK_FORMAT_R8G8B8A8_SRGB},
+            {1, 4, 0, 0, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_ASTC_4x4_UNORM_BLOCK},
+            {1, 4, 0, 0, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_ASTC_4x4_SRGB_BLOCK},
             {2, 4, 0, 0, VK_FORMAT_R8G8B8A8_UNORM}, {2, 4, 0, 0, VK_FORMAT_R8G8B8A8_SRGB},
             {3, 4, 0, 0, VK_FORMAT_R8G8B8A8_UNORM}, {3, 4, 0, 0, VK_FORMAT_R8G8B8A8_SRGB},
             {4, 1, 0, 0, VK_FORMAT_R8_UNORM}, {4, 1, 1, 0, VK_FORMAT_R8_SNORM},
             {5, 2, 0, 0, VK_FORMAT_R8G8_UNORM}, {5, 2, 1, 0, VK_FORMAT_R8G8_SNORM},
-            {6, 8, 0, 0, VK_FORMAT_R16G16B16A16_SFLOAT}, {6, 8, 1, 0, VK_FORMAT_R16G16B16A16_SFLOAT},
+            {6, 8, 0, 0, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK},
+            {6, 8, 1, 0, VK_FORMAT_R16G16B16A16_SFLOAT},
             {7, 4, 0, 0, VK_FORMAT_R8G8B8A8_UNORM}, {7, 4, 0, 0, VK_FORMAT_R8G8B8A8_SRGB}};
         const unsigned k = (unsigned)(o->vk - VK_FORMAT_BC1_RGB_UNORM_BLOCK);
         o->bc = to[k].bc, o->bc_bytes = to[k].bytes, o->bc_signed = to[k].sgn, o->vk = to[k].vk;
         if (to[k].one) o->alpha_one = 1;
         o->note = "no BC on this GPU: decoded on the CPU (vk_bcdec.c)";
-        if (o->bc == 6 && !o->bc_signed && vk_ctx()->has_astc_hdr) {
+        if (to[k].astc && (o->bc == 6 ? vk_ctx()->has_astc_hdr : vk_ctx()->has_astc_ldr)) {
             TexVkFormat a = *o;
-            a.vk = VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK, a.bc_astc = 1;
-            a.note = "no BC on this GPU: BC6H encoded again as ASTC 4x4 HDR on the CPU (vk_astc_hdr.c)";
-            if (tex_vk_format_supported(&a)) *o = a;
-        }
-        if (o->bc == 1 && !to[k].one && vk_ctx()->has_astc_ldr) {   // (RGB BC1's fourth colour is black, not on the line)
-            TexVkFormat a = *o;
-            a.vk = o->vk == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_ASTC_4x4_UNORM_BLOCK, a.bc_astc = 1;
-            a.note = "no BC on this GPU: BC1 written as ASTC 4x4 on the CPU (vk_astc_bc1.c)";
+            a.vk = to[k].astc, a.bc_astc = 1;
+            a.note = "no BC on this GPU: written as ASTC 4x4 on the CPU (vk_astc_bc1.c, vk_astc_hdr.c)";
             if (tex_vk_format_supported(&a)) *o = a;
         }
         return 1;

@@ -31,7 +31,7 @@ static uint32_t tex_drop(VkImageType type, uint32_t w, uint32_t h, uint32_t leve
     if (limit < 0) {
         const char *e = cfg_get("MKW_TEX_MAX");
         VkCtx *c = vk_ctx();
-        limit = e && *e ? atoll(e) : c && (c->props.vendorID == 0x5143 || c->props.vendorID == 0x13b5) ? 1024 : 0;
+        limit = e && *e ? atoll(e) : c && (c->props.vendorID == 0x5143 || vk_mali(&c->props)) ? 1024 : 0;
         if (limit > 0) rt_log("vk: textures of 8192 texels or more cut to %lld (MKW_TEX_MAX)", (long long)limit);
     }
     uint32_t side = w > h ? w : h, drop = 0;
@@ -143,10 +143,10 @@ static int bind_pool_memory(VkCtx *c, Tex *e, VkImage img) {
     static int spill_env = -1;
     static volatile int32_t n_spill;
     if (spill_env < 0) spill_env = cfg_get("MKW_POOL_SPILL") && atoi(cfg_get("MKW_POOL_SPILL"));
-    const int mali = c->props.vendorID == 0x13b5;
-    if ((e->f.depth || e->f.stencil || mali) && req.size > e->t.L.size && !spill_env) {
+    const int ds = e->f.depth || e->f.stencil;
+    if ((ds || vk_mali(&c->props)) && req.size > e->t.L.size && !spill_env) {
         log_limited(&n_spill, "vk_tex: %s %#llx %ux%u fmt %#x takes %#llx bytes for NVN's %#llx: own memory "
-                    "(MKW_POOL_SPILL)", e->f.depth || e->f.stencil ? "depth" : "colour", (unsigned long long)e->pub.addr, e->key.d.width, e->key.d.height,
+                    "(MKW_POOL_SPILL)", ds ? "depth" : "colour", (unsigned long long)e->pub.addr, e->key.d.width, e->key.d.height,
                     e->key.d.format, (unsigned long long)req.size, (unsigned long long)e->t.L.size);
         return 0;
     }

@@ -1115,7 +1115,7 @@ VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Layout *l,
     pipe_trace(s, 0, 0);
     uint64_t vs_words = 0;
     gfx_shader_spirv(s->vs, &vs_words);
-    int giant = vk_ctx()->props.vendorID == 0x13b5 && vs_words > GIANT_WORDS;   // 3 GB and 25 s in Mali's compiler
+    int giant = vk_mali(&vk_ctx()->props) && vs_words > GIANT_WORDS;   // 3 GB and 25 s in Mali's compiler
     if (giant) {
         plat_mutex_lock(&giant_lock);
         rt_log("vk_pipeline: a vertex program of %llu words goes to the compiler", (unsigned long long)vs_words);

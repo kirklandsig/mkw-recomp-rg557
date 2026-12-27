@@ -150,6 +150,12 @@ static void vk_pipeline_prewarm(void) {}
 static void vk_pipeline_save(void) {}
 static void vk_pipeline_shutdown(void) {}
 
+// Mali's rules (vk_pipe_keys.c) off
+#define GIANT_WORDS 90000u
+static struct { int props; } ctx_none;
+#define vk_ctx() (&ctx_none)
+#define vk_mali(p) ((void)(p), 0)
+static int cs_left_out(const GfxShader *s, uint64_t words) { (void)s, (void)words; return 0; }
 #include "pairs.inc"
 
 static uint32_t heavy_spv[5 + 3 * 8], light_spv[5 + 3 * 2];
