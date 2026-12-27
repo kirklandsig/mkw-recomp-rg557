@@ -168,10 +168,9 @@ static UpdateView update_view_of(int phase) {
     return v;
 }
 
-// update.py releases's file for three releases, the newest a prerelease (the notes in CHANGELOG.md's shape, with the
+// recomp-update notes' file for three releases, the newest a prerelease (the notes in CHANGELOG.md's shape, with the
 // sections release-template.md adds to every release)
 static const char kReleaseCache[] =
-    "# mkw-recomp release notes, written by tools/prepare/update.py releases\n"
     "release\tv0.1.21\t2026-12-04\t1\n"
     "|**Gamepad first.** The start screen is now made for the couch: every page works with a controller, and What's new\n"
     "|shows the notes here instead of on the web.\n"

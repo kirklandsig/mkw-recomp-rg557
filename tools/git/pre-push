@@ -7,6 +7,7 @@ set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+cd "$root"
 status=0
 while read -r local_ref local_sha _remote_ref _remote_sha; do
     [[ $local_ref =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || continue
@@ -19,5 +20,7 @@ while read -r local_ref local_sha _remote_ref _remote_sha; do
         echo "  - (from the packages, after \`prep_check.py --draft\` on Linux and Windows)" >&2
         status=1
     fi
+    # A maintainer's private notes: what the tag brings was seen working where it can be seen
+    [ ! -f dev/tools/seen.py ] || uv run --quiet dev/tools/seen.py --tag "v$version" || status=1
 done
 exit $status

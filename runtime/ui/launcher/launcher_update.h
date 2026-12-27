@@ -1,8 +1,10 @@
 // The start screen's update (ui/launcher/launcher_update.cpp): GitHub's latest published release, offered at start,
-// downloaded by tools/prepare/update.py with the package's Python, then set up beside the version still played by the
+// downloaded by setup/recomp-update (github.com/adriadam10/recomp-update), then set up beside the version still played by the
 // new package's prepare.py --next (the player keeps playing meanwhile, #429), and put in place here when the player
 // restarts with it: its first start only swaps the prepared files in (tools/prepare/nextsetup.py).
 #pragma once
+
+#include <stddef.h>
 
 enum UpdatePhase { UPDATE_IDLE, UPDATE_CHECKING, UPDATE_CURRENT, UPDATE_OFFER, UPDATE_FETCHING, UPDATE_READY, UPDATE_FAILED,
                    UPDATE_PREPARING, UPDATE_PREPARED };
@@ -17,6 +19,11 @@ typedef struct {
     int step;                 // UPDATE_PREPARING: prepare.py's step (setup_step_index), -1 none yet
 } UpdateState;
 
+// The package's recomp-update into tool: false in a source checkout. Who runs it calls update_env() before (tests' and the
+// player's variables, under the names it reads).
+bool update_tool(const char *exe_dir, char *tool, size_t cap);
+void update_env(void);
+
 // RecompLauncher owns updates when it starts the game.
 bool updates_managed_externally(void);
 // At start, respect MKW_UPDATE_CHECK. An explicit check reports the result on the Tools page.
@@ -24,7 +31,7 @@ bool updates_managed_externally(void);
 void update_check_start(const char *exe_dir, bool manual);
 void update_fetch_start(const char *exe_dir);   // the offered release, once UPDATE_OFFER (or again after its failure)
 UpdateState update_state(void);                 // a copy, any time
-// UPDATE_PREPARED: the new files in place of the old ones (renamed to *.old, removed at the next start). 1: done, start
+// UPDATE_PREPARED: the new files in place of the old ones, which are kept for Undo. 1: done, start
 // the program again with update_relaunch once the window is gone; 0: nothing changed, the error is in the state. A
 // setup beside that failed only leaves the new version's first start to set up as before.
 int update_apply(const char *exe_dir);

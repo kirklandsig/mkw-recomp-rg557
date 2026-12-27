@@ -32,6 +32,8 @@ T95 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.
 MIN_PAIRS = 3   # below this the spread itself is a guess
 # frames.tsv columns in microseconds: the frame interval, the replay thread's recording CPU, and the render thread's waits
 METRICS = ("interval", "replay", "pipe", "tex", "fence", "pace")
+WAITS = ("pipe", "tex", "fence", "pace")   # the columns that are waits: tails()
+TAIL_MS = 1.0
 # A block's value is its 20 % trimmed mean: a stutter of a few 200 ms frames in a 1 s block moved its mean by more than
 # the effects measured (gpaa1, A/A in a Grand Prix, 25/11/2026, 1 s blocks: replay ±3.4 ms with the mean, ±0.74 trimmed)
 TRIM = 0.2
@@ -172,6 +174,31 @@ def analyse(paths: list[Path], settle: int = 5, target: float | None = None,
     return verdict(diffs, every, target), lines
 
 
+def tails(paths: list[Path], settle: int = 5) -> list[str]:
+    """Each wait's share of frames over TAIL_MS and its 99th percentile, by side, over the whole blocks. The verdicts
+    trim each block's slowest and fastest frames, which is what a wait of a few frames is made of: pready1 read "+0.3 ms"
+    on 13/12/2026 with 6.5 % of B's frames waiting over 1 ms against 1.0 % of A's (seen on 26/12). No verdict: a look."""
+    sides: dict[str, tuple[list[float], list[float]]] = {m: ([], []) for m in WAITS}
+    for p in paths:
+        rows = read_rows(p)
+        since = 0
+        for prev, r in zip([None, *rows], rows):
+            since = since + 1 if prev and prev["ab"] == r["ab"] else 0
+            if r["world_ms"] < 0 or since < settle:
+                continue
+            for m in WAITS:
+                if f"{m}_us" in r:
+                    sides[m][int(r["ab"])].append(r[f"{m}_us"] / 1000)
+    out = []
+    for m, (a, b) in sides.items():
+        if a and b and max(max(a), max(b)) > TAIL_MS:
+            over = [100 * sum(x > TAIL_MS for x in s) / len(s) for s in (a, b)]
+            p99 = [sorted(s)[int(0.99 * len(s))] for s in (a, b)]
+            out.append(f"  {m} over {TAIL_MS:.0f} ms: A {over[0]:.1f} %, B {over[1]:.1f} % of frames; "
+                       f"p99 A {p99[0]:.1f}, B {p99[1]:.1f} ms")
+    return out
+
+
 def by_metric(paths: list[Path], settle: int = 5, target: float | None = None) -> dict[str, Verdict]:
     """Every column's verdict: a change can move the replay or a wait without moving the paced interval. Only the
     chosen metric decides: with six columns at 95 %, one of them reads "significant" by chance in about a quarter of
@@ -198,6 +225,7 @@ def main() -> None:
     for m, o in by_metric(args.frames, args.settle, args.target).items():
         if m != args.metric:
             print(f"  {m}: A {o.a_ms:.2f}, B {o.b_ms:.2f}; {o.text}")
+    print("\n".join(tails(args.frames, args.settle)))
 
 
 if __name__ == "__main__":

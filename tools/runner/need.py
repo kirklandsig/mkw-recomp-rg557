@@ -147,9 +147,10 @@ def refusals(env: dict[str, str], run_dir: Path, name: str | None = None, root: 
             remember(run_dir, root)
         return out
     caps = " ".join(sorted(p.name for p in (root / "build/cap").glob("*") if p.is_dir())) or "none"
+    first = "race" if (root / "build/cap/race").is_dir() else caps.split()[0]
     if kind == "confirm" and not replayed_since(root, newest(root, files)):
         out.append(f"MKW_RUN_NEED=confirm, but no replay is newer than the change ({files[0]}): first "
-                   f"tools/test/replay.sh build/cap/<name> ({caps})")
+                   f"MODES=serial tools/test/replay.sh build/cap/{first} (or another: {caps})")
     elif kind not in ("capture", "confirm") and all(f.startswith(BACK_END) for f in files):
         out.append(f"only back-end files changed since the last run ({', '.join(files[:4])}): a capture replays "
                    f"them in seconds, tools/test/replay.sh build/cap/<name> ({caps}); then a run only as "

@@ -149,8 +149,9 @@ keeps it while it does, so the game's dynamic resolution seldom changes it; a ch
 
 `MKW_TEMPORAL=xess mkw.exe --probe-fsr4` runs it without the game. Under Wine 11.23 on a Radeon 660M (RADV), 1280x720 to
 2560x1440 (26/12/2026): mean error against the pattern 0.0008 (FSR 3.1 0.0016; 0.004 to 0.007 with the jitter's signs
-changed), 20 ms a frame against FSR 3.1's 12 to 13, copies of the inputs included. Not seen yet: the game itself with it,
-Windows' own drivers, an Arc, HDR.
+changed), 20 ms a frame against FSR 3.1's 12 to 13, copies of the inputs included. A GeForce GTX 1050 Ti on Windows
+(driver 582.66, 27/12/2026) cannot run it: the driver has no `VK_EXT_mutable_descriptor_type`, so
+`xessVKGetRequiredDeviceExtensions` returns -1000 and the game's own upscale stays. Not seen yet: the game itself drawn with it, another GPU on Windows, an Arc, HDR.
 
 ## FXAA
 

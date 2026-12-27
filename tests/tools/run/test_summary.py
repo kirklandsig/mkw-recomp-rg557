@@ -114,3 +114,15 @@ def test_race_by_frame_when_the_world_clock_stays_0(tool: dict, tmp_path: Path) 
 def test_a_race_at_full_speed_has_no_warning(tool: dict, tmp_path: Path) -> None:
     log = "[host] seq: watch off at the start of ReadyRace frame 1\n" + speed(0.98, 10.0, 0)
     assert summarize(tool, tmp_path, log)[-1] == "game speed race: 0.98x over 10 s, 0 interval changes/min"
+
+
+def test_around_a_phase_names_what_each_long_frame_waited_for(tool: dict, tmp_path: Path) -> None:
+    log = tmp_path / "x.log"
+    log.write_text("[host] seq: enter IntoRace2 frame 5 at 1.0 s\n[host] seq: enter IntoRace2 frame 100 at 9.0 s\n")
+    head = "frame\tworld_ms\tinterval_us\treplay_us\ttex_us\n"
+    (tmp_path / "x.frames.tsv").write_text(head + "5\t0\t900000\t1\t1\n101\t0\t250000\t40000\t200000\n102\t0\t16000\t1\t1\n103\t0")
+    assert tool["around"](log, "IntoRace2", 100, 50) == [
+        "x.log: IntoRace2 at frame 100; 1 frames of 100 ms or more within 50, 250 ms in all",
+        "  frame 101 (+1): 250 ms  replay 40  tex 200",
+    ]
+    assert tool["around"](log, "Title", 100, 50) == ["x.log: never entered Title"]

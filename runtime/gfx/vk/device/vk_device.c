@@ -343,6 +343,11 @@ static int pick_device(void) {
         }
     free(qp);
     rt_log("vk: using gpu %d: %s", best, g_vk.props.deviceName);
+    // An agent's run (MKW_BACKGROUND_WINDOW) drawn on the CPU loads every core and passes 9 GB: an X server without DRI3
+    // leaves only that device, and the run went on unnoticed (26/12/2026)
+    const char *back = cfg_get("MKW_BACKGROUND_WINDOW"), *allow = cfg_get("MKW_CPU_DEVICE");
+    if (g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU && back && !strcmp(back, "1") && (!allow || strcmp(allow, "1")))
+        rt_fatal("vk: %s draws on the CPU: not for a background run (MKW_CPU_DEVICE=1 allows it)", g_vk.props.deviceName);
     // the driver before the memory mode (vk_mem_log.c: shadow storage by driver); vk_caps_init reads it again
     VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};
@@ -865,6 +870,9 @@ static int create_device(void) {
                                           (g_vk.has_memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0) |
                                           (g_vk.has_memory_priority ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT : 0),
                                  .pDeviceMemoryCallbacks = vk_headroom_callbacks()};
+#ifdef __ANDROID__
+    ai.preferredLargeHeapBlockSize = 64ull << 20;   // the GPU's memory is the system's: half-empty blocks of 256 MiB are felt
+#endif
     static const VmaVulkanFunctions vf = {.vkAllocateMemory = timed_alloc};   // the rest from VMA's static imports
     ai.pVulkanFunctions = &vf;
     // MKW_GPU_MEM_LIMIT=<MiB>: a cap on what VMA allocates, split over the heaps by size. On an integrated GPU this

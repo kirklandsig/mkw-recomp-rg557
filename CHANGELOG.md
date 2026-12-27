@@ -4,6 +4,153 @@ Each version's section is that release's notes: `tools/build/notes.py` puts it i
 updating, known issues, reporting) for the GitHub release. A section has a summary paragraph, `### Changes` (each with
 its issue, #N), `### Tested` (what was run from the packages before publishing) and optionally `### Known issues`.
 
+## 0.1.28
+
+**Terrain that is no longer dark on 4 and 6 GB cards, AMD integrated GPUs and the Steam Deck**, **grass, flowers and
+whirlpools back in their places**, **two memory leaks fixed**, **a setup that downloads nothing from NVIDIA**, wide
+screens (21:9, 32:9) finished in the menus, the loading map and the ceremony, and new options: **stereoscopic 3D**,
+**Dynamic texture quality**, **FXAA**, volumes up to 200 % and DualSense trigger resistance. The game should also close
+less on Windows when memory runs out.
+
+Thanks to @wazerxo, @v4l3r10, @victoria4dx, @AngeloAscheri, @marcellomassardo-collab, @AvenitaDev, @Xarishark and
+@louisdibiasi.
+
+### Changes
+
+#### For players
+
+From pull requests:
+
+- **#1368 by @victoria4dx: stereoscopic 3D** (Settings > Screen, off by default): the race drawn from two cameras, side by
+  side or over-under, with its own strength, depth and automatic convergence. Things at the edges of the picture may
+  still appear late: the wider culling comes in a later part.
+- **#1389 by @wazerxo: DLSS no longer fills the memory** (#1324): with NVIDIA's driver 610.88 every frame left some 740
+  small pieces behind, and an RTX 5090 fell from 60 to 20-30 fps after about 20 minutes.
+- **#1374 by @wazerxo: courses keep their grass and flowers** (#986): pages of the terrain could come back empty while a
+  course loaded, and nothing grew on them for the whole race.
+- **#1378 by @wazerxo: the terrain kept that way has a limit of its own**, 128 MiB of video memory.
+- **#1334 by @wazerxo: the sea has its whirlpools on NVIDIA** (#808), with their blue coins and missions.
+- **#1308 by @marcellomassardo-collab: Dynamic texture quality** (Settings > Graphics; Full stays the default): new
+  textures lose their finest level only while the video memory is nearly full.
+- **#1355 by @victoria4dx: Detail distance works on game 1.9.0**, changes live and goes up to 4x the console's.
+- **#1353 by @victoria4dx: the race's haze no longer flashes white** on 1.8.0 and 1.9.0.
+- **#1354 by @victoria4dx: the menu follows the controller in your hands**, not only the first one listed.
+- **#1364 by @wazerxo: a shader cache NVIDIA's driver no longer reads is made again** (#1121), instead of every start
+  taking minutes.
+- **#1332 by @wazerxo: on wide screens the menu and pause prompts are no longer squeezed** (#718).
+- **#1335 by @wazerxo: the loading map fills a wide screen**, with the course icons in their places (#561).
+- **#1350 by @wazerxo: the character and kart lists fade at their own edge on wide screens**, for each player (#561).
+- **#1373 by @wazerxo: the split-screen character and kart select prompts stay in each player's corner** on wide screens (#561).
+- **#1360 by @wazerxo: the cup select's background reaches the edges of a wide screen** (#718).
+- **#1363 by @wazerxo: the awards ceremony and the credits fill a wide screen** (#1093).
+- **#1365 by @wazerxo: the embers of Airship Fortress keep their shape on a wide screen** (#718).
+- **#1397 by @AvenitaDev: frame generation works in split screen with an upscaler on** (#1396). Seen with 2 players and
+  FSR 4 on an AMD card; tell us how it goes with 3-4 players, DLSS or Windows.
+- **#1349 by @wazerxo: the Smart Steering, Auto-Accelerate and Tilt Controls of players 2 to 4 can be kept** between
+  starts (#1075), off by default.
+- **#1390 by @wazerxo: Remember players 2 to 4**, the switch for it in Settings > Hacks.
+- **#1376 by @v4l3r10: far fewer stutters on Windows PCs with 4 processors or fewer**: 83 to 15 a minute on a Ryzen 9
+  5900X held to 4 cores.
+- **#1377 by @v4l3r10: about half of the stutters left on those PCs**, as drawing goes first.
+- **#1381 by @v4l3r10: about 1 ms less a frame on CPUs with 8 to 11 threads**.
+- **#1339 by @v4l3r10: other programs take less time from the game on Windows**: 72 to 14 and 48 to 17 stutters with a
+  heavy program beside it.
+- **#1340 by @v4l3r10: cards short of video memory give up the shadow maps last**: held to 4 GB, races that ran at half
+  speed run at 60 fps.
+- **#1380 by @v4l3r10: the game gives video memory back when another program takes some**: 97 long frames instead of 191,
+  held to 4 GB.
+- **#1395 by @wazerxo: shorter hitches once the video memory is full** on graphics cards (part of #1392).
+- **#1341 by @v4l3r10: textures copied 3.5 times as fast**, without the 5-11 ms frames that had.
+- **#1384 by @v4l3r10: a freeze while a course's terrain loads** (#968).
+- **#1385 by @v4l3r10: a freeze with the memory full**.
+- **#1386 by @v4l3r10: a freeze when a drawing thread wakes up late** on a busy CPU.
+- **#1351 by @wazerxo: a crash at start** while the graphics driver's list was read.
+- **#1333 by @AngeloAscheri: 1.2-1.7 ms less a frame with 4 players on Linux**, and we turned the same on for Windows
+  (about 0.5 ms in a one-player race on an i5-8400).
+- **#1382 by @Xarishark: the start screen says that Play opens the game and what the PC needs**.
+
+Ours:
+
+- **The road and the ground are no longer dark on 4 and 6 GB cards, AMD integrated GPUs and the Steam Deck**: terrain that
+  does not fit its share of video memory is drawn a little less sharp instead of black.
+- **The setup translates the shaders much faster and downloads nothing from NVIDIA**: 49 s of processor time instead of
+  787, and 84-126 MB less to download. If it cannot be used, the previous way runs.
+- **Memory that grew by some 400 MB an hour is given back**, in every game.
+- **Intel XeSS** (Settings > Graphics, Windows; `MKW_TEMPORAL=xess`): one more choice of upscaler; its library is downloaded
+  when you pick it. We have only seen it draw on one Radeon, through Wine. A GeForce GTX 1050 Ti cannot run it (its driver
+  lacks a Vulkan extension XeSS needs) and keeps the game's own upscale. Tell us how it goes on yours, above all on an Arc.
+- **FSR 3.1 and 4 get the steadier picture their makers ask for.**
+- **The game's code is read from the disk at the start** instead of during a race's load: the longest frame of a first load
+  went from 362-819 to 205-231 ms on a Windows PC with a SATA disk.
+- **FXAA** (Settings > Graphics, off by default): smoother edges over the game's own anti-aliasing (discussion #1338).
+- **Nearest** as a scaling to the window, for square pixels, and **sharper ground and signs with DLSS and FSR**; the
+  character select no longer shakes with them (discussion #1008).
+- **FSR 3.1 on Linux draws the race on a display in HDR**: it was black under the HUD.
+- **Music, effects, voices and the master volume go up to 200 %** (#834), with the loud moments held instead of crackling.
+- **DualSense triggers push back in a race** (Settings > Controls, off by default), and the point where ZL and ZR count as
+  pressed is a setting. Nobody here has a DualSense: tell us how it feels.
+- **The mouse moves the photo mode's sticker pointer** (`MKW_MOUSE_POINTER`, 1.8.0 and 1.9.0).
+- **Your own profile picture, and one for the Play tile**, in the controller-first start screen (Profiles). There, the scroll
+  bar can be dragged and the search takes a paste, and a controller axis that never rests no longer moves the pages.
+- **Game 1.0.0 draws the 3D at a wide screen's full width** (#388) instead of stretching 16:9, and fits split screen as the
+  newer versions do (#197).
+- **Unlock everything opens Mirror in Knockout Tour and the new rallies of 1.9.0** (#505).
+- **Free Roam's minimap can be left out** (Settings > Hacks, #1033): 11.3 ms of GPU a frame instead of 14.2 on a Radeon 660M.
+- **The first-person camera is no longer covered by the driver's head or hat**.
+- **A benchmark** on the start screen's Tools page: a race that drives itself with your settings, and its frame rate to copy.
+- **The loading map keeps its background from the second Grand Prix on** (#996).
+- **The first races after an install draw everything**: some effects and maps were left out while their shaders compiled.
+- **Texture filtering no longer draws a white grid on distant ground** (#1331).
+- **The wave physics should be back on AMD cards on Windows** (#1213): they were gone since 0.1.24, and the setting behind
+  it brought them back for a player.
+- **AMD's drivers of late 2025 on Windows should no longer close the game** (#1379) while it prepares its shaders.
+- **Windows short of memory should close the game less**: it waits for the page file to grow (#467, #745, #1066), and a
+  piece of work the driver refuses is sent again (#437, #878, #1269).
+- **RX 9000 cards on Linux are no longer held at their top clock** (#700): 57 W instead of 139 in the same race.
+- **RX 580 2048SP: the mesh over the menus' panels is gone** (#1045), and **Intel's HD/UHD 630 no longer closes the game with
+  FSR 3.1 picked** (#1371); the game's own scaling stays there.
+- **A display that is slow to give its pictures back no longer slows the game**, and **a sound output that goes silent is
+  opened again**.
+- **Linux**: textures in use no longer go to the disk and back every 5 seconds (since 0.1.26), nothing goes there while the PC
+  has memory to spare (`MKW_MEM_SPILL_FREE_MIB`), the game no longer closes once a Radeon's video memory is full (#50) nor at
+  start on Intel graphics (#1165), and Gaming Mode on a Steam Deck should find the shaders the setup prepared from the desktop.
+- **A damaged copy is found out during the setup** when its files are loose too (#404), and RecompLauncher shows why a
+  setup failed.
+
+#### For developers
+
+- **#1342 by @AngeloAscheri: zero-copy pools copy the buffers the game rewrites** (`MKW_UDMABUF=1`, off by default): 1.3 ms less a
+  frame with 4 players on an RX 6700 XT.
+- **#1329 by @AngeloAscheri: a texture sampled again is found without scanning the pass's list**.
+- **#1327 by @AngeloAscheri: `MKW_PAGE_MARKS=check` no longer counts writers that do mark**.
+- **#1328 by @AngeloAscheri: `MKW_CPU_COUNTERS` counts where the kernel refuses its own side**.
+- **#1330 by @AngeloAscheri: the kernel's writes and the frame timestamps mark their pages**.
+- **#1356 by @victoria4dx: a setting's lookup keeps where its name was found**.
+- **#1383 by @v4l3r10: FSR 3.1 asked for before the Vulkan device exists**, a crash that was in no release.
+- **#1367 by @louisdibiasi: the project's website**, built from the changelog, the performance tables and the wiki.
+- **VR headsets (OpenXR), not ready and out of the menus**: `MKW_VR=theater` or `immersive` has only been seen in a simulated
+  headset. If you have a real one, we would like to hear from you.
+- **Variable rate shading** (`MKW_VRS`, Settings > Graphics, off by default): 0.6 ms less of GPU a frame in a replay on a
+  Radeon 660M; not measured on NVIDIA or Intel.
+- **Shader translator**: every arithmetic form the game uses is checked against a model (`tools/shaders/alu_diff.py`), which found
+  the options of the sky and of 25 particle programs always off. Whole game functions are checked against Unicorn (`tools/cpu/fn_diff.py`): none
+  different.
+- **Diagnostics**: `MKW_ADDR_REPORT=1` names what a GPU fault's address belonged to (#1215), a device loss names the compute
+  passes of a mesh draw, the log says what a stopped game thread waits for and why a display is taken as SDR (#1240),
+  `launcher.log` says which step the start screen is in, and `MKW_TEX_TIMING` and `MKW_TRACE=fs` name slow textures and files.
+- **`MKW_PRESENT_READY`'s wait no longer holds the next frame** with immediate presentation. `MKW_FRAME_PRIO` stays off with more
+  than 64 processors, and `MKW_ONE_PER_CORE=0` leaves the processors alone.
+- **Switches to compare with the old behaviour**: `MKW_SPARSE_DROP=0`, `MKW_PIN_SWEEP=0`, `MKW_PAGE_MARKS=0`, `MKW_VRAM_FOLLOW=0`,
+  `MKW_VK_DYN_FEEDBACK=0`, `MKW_RENDER_SIZE_PATCH=0`, `MKW_SCENE_ORDER=0`, `MKW_TEMPORAL_MIP=0`, `MKW_ALPHA_CACHE=0`, `MKW_FPCAM_NEAR`.
+
+### Tested
+
+From the packages Actions built for this tag, before publishing:
+
+- The whole setup from the Linux AppImage (game 1.0.0) ran every step (generate, compile, shaders, warm-up) and ended
+  OK.
+- The whole setup from the Windows zip (6-thread Windows PC, game 1.0.0) in about 17 minutes.
+
 ## 0.1.27
 
 **Shorter hitches at the start of cup races**, **exclusive fullscreen and a choice of display**, **frame generation that

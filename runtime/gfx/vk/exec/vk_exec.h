@@ -187,6 +187,7 @@ typedef struct {
 } VkExecShadow;
 enum { VK_SHADOW_BEGIN, VK_SHADOW_DRAW, VK_SHADOW_COMMIT };
 void vk_exec_shadow_walk(VkExecShadow *c, const VkExec *w, int what);
+int vk_exec_frame_views(void);   // the players' views of the frame the replay records (its shadow-map runs), 0 none
 #define vk_exec_frame (*vk_exec_frame_cur)
 void vk_exec_frame_add(const VkExecFrame *f);
 void vk_exec_frame_written(const tex_t *t);                    // vk_texture_gpu_written: t rendered or copied into

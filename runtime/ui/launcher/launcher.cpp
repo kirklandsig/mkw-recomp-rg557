@@ -29,7 +29,7 @@
 // the game files are there (with MKW_GPU=x the game's process then stops at once: the save copy before mods, alone).
 // MKW_LAUNCHER_EXIT_AFTER_SETUP=1 quits when that setup ends, after saving the page as <shot out>-end.png (its result
 // is in the log); MKW_LAUNCHER_SHOT then takes its shot without quitting. During a shot the update check runs only
-// with MKW_UPDATE_AS (tools/prepare/update.py: compare as that version). MKW_LAUNCHER_UPDATE=1 takes the update offered
+// with MKW_UPDATE_AS (launcher_update.cpp: compare as that version). MKW_LAUNCHER_UPDATE=1 takes the update offered
 // at once, as its button does, and MKW_LAUNCHER_RESTART=1 its Restart with it once it is set up beside;
 // MKW_LAUNCHER_BACKUP=1 and MKW_LAUNCHER_UNDO=1 press the Tools page's Back up and Undo
 // update once (Undo confirmed too; MKW_LAUNCHER_UNDO=ask leaves its dialog open, for a shot). The last run's notice (launcher_lastrun.h) is read during a shot only with

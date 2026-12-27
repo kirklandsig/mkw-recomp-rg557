@@ -167,7 +167,7 @@ def test_prepare_reports_promotion_failure(
     monkeypatch.setattr(sys, "argv", ["prepare.py", "--game", str(tmp_path), "--port", "0.1.13"])
     monkeypatch.setattr(prepare, "own_children", lambda: None)
     monkeypatch.setattr(prepare, "hold_lock", lambda _: None)
-    monkeypatch.setattr(prepare.update, "ca_file", lambda: None)
+    monkeypatch.setattr(prepare.certs, "ca_file", lambda: None)
     monkeypatch.setattr(nextsetup, "promote", fail)
     with pytest.raises(SystemExit) as error:
         prepare.main()

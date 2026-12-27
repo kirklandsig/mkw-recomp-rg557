@@ -7,4 +7,6 @@ Tests of [`tools/test/`](../../../tools/test/), mirrored from the source tree ([
 | File | What it checks |
 |---|---|
 | `test_replay.py` | tools/test/replay.sh copied into a model tree whose helpers (gpu_ok.sh, avail.sh, job.sh) are stand-ins: |
+| `test_replay_ab.py` | tools/test/replay_ab.py: the runs' order, what it reads of a replay's log and its verdict. |
+| `test_replay_cpu.py` | tools/test/replay_cpu.sh draws on the CPU, every core for minutes and ~10 GB: it does not start unless asked with REPLAY_CPU=1. |
 | `test_skip_bisect.py` | tools/test/skip_bisect.py's pixel count and bisection, with the replay and Pillow stubbed: |

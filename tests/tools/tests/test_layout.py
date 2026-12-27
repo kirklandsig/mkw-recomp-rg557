@@ -38,3 +38,15 @@ def test_title_and_links_use_slashes(layout: ModuleType) -> None:
 
 def test_subfolder_rows_use_slashes(layout: ModuleType) -> None:
     assert "| [exec/](exec/) | Tests of `runtime/gfx/vk/exec/` |" in layout.readme(ROOT / "tests/runtime/gfx/vk")
+
+
+def test_vulkan_header_without_a_skip_is_refused(layout: ModuleType, tmp_path: Path) -> None:
+    folder = tmp_path / "tests/runtime"
+    folder.mkdir(parents=True)
+    (tmp_path / "runtime").mkdir()
+    (tmp_path / "runtime/a.c").touch()
+    test = folder / "test_a.py"
+    test.write_text('H = """\n#include <vulkan/vulkan.h>\n"""\n')
+    assert ["Vulkan header" in e for e in layout.problems(["tests/runtime/test_a.py"], tmp_path)] == [True]
+    test.write_text(test.read_text() + 'pytest.skip("no headers")\n')
+    assert layout.problems(["tests/runtime/test_a.py"], tmp_path) == []

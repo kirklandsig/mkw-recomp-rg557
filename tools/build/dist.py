@@ -11,6 +11,7 @@ mismatch stops.
 Layout of build/dist/<target>/ (after build.py --dist):
     mkw, mkwgame.id                 the runtime (mkw.exe and its DLLs on Windows; mkwgame.* comes from the setup)
     setup/python, setup/zig, setup/glslc
+    setup/recomp-update             the start screen's update (.exe on Windows), and the licences of what it carries
     setup/clang/                    (Linux x86-64, Windows) LLVM's own clang of zig's version: llvm_clang.py
     setup/src/                      recomp/, sm86/, tools/{build,prepare,romfs,shaders}, runtime/{cpu,core/boot/gamelib.h}
     setup/src/FILES                 the list of those files: the only ones prepare.py's keys count
@@ -44,6 +45,8 @@ DL = ROOT / "build/dist/dl"
 CONDA = "https://conda.anaconda.org/conda-forge/"
 PBS = "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/"
 PYPI = "https://files.pythonhosted.org/packages/"
+UPDATE = "https://github.com/adriadam10/recomp-update/releases/download/v0.1.0/"  # launcher_update.cpp runs it
+UPDATE_LICENCES = (UPDATE + "recomp-update-licences.txt", "7f4f984af52fa636146b7d361ca1b791a4cc7f31440635fc2c130c864c557a1c")
 # target: name -> (url, sha256)
 PINS = {
     "linux": {
@@ -72,6 +75,8 @@ PINS = {
                       "fa7018298629fc429971fffd6ecba3d27a7b02e4e890d6a93ea01ffebe8cb745"),
         "libgcc": (CONDA + "linux-64/libgcc-16.2.0-ha9f2e26_7.conda",
                    "e031634c3a928f9594eba868bc46ef5230d6571a364a0c63215b06c4563bfcea"),
+        "recomp-update": (UPDATE + "recomp-update-linux-x86_64", "d8ff15d2ec95f17834e3d64c6c77b9fd124508e4f61223c83b6585b8e4192a1d"),
+        "recomp-update-licences": UPDATE_LICENCES,
     },
     "linux-aarch64": {
         "python": (PBS + "cpython-3.14.10%2B20261026-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
@@ -97,6 +102,8 @@ PINS = {
                       "b241a3acfa9cdb1359112864a1241225533c92642de3000d52ae65ef5d3a9786"),
         "libgcc": (CONDA + "linux-aarch64/libgcc-16.2.0-h205dda4_7.conda",
                    "eae7a3449d5a3b5351c5427137c076cc3fc826645c7bfc42dc10772b783826f1"),
+        "recomp-update": (UPDATE + "recomp-update-linux-aarch64", "300718b9f71e790a6fd0386c8d26c53de6167e436235f8467c8c2f9bcf0d212a"),
+        "recomp-update-licences": UPDATE_LICENCES,
     },
     "windows": {
         "python": (PBS + "cpython-3.14.10%2B20261026-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
@@ -122,6 +129,9 @@ PINS = {
                         "213c6a76ce3723060a0fae7b3534d667f205f43e1b988488269973a7a02ad355"),
         "vc14_runtime": (CONDA + "win-64/vc14_runtime-14.51.36247-habf1de7_42.conda",
                          "8dfbfd68ebf53249d11e528cbb80ad5a2460b0c5b4636eed82ee0d3950827a3d"),
+        "recomp-update": (UPDATE + "recomp-update-windows-x86_64.exe",
+                          "e0d64858aee314fb5d5a409f68646fdddfd2186f2455ab6c5812e6e0836690fe"),
+        "recomp-update-licences": UPDATE_LICENCES,
     },
 }  # fmt: skip
 # The sources the setup runs, from the repository (tools/prepare/prepare.py imports and runs them; tools/prepare/
@@ -273,7 +283,8 @@ def main() -> None:
         sys.exit(f"{exe} missing: uv run tools/build/build.py --dist {how} first")
     DL.mkdir(parents=True, exist_ok=True)
     pins = PINS[args.target]
-    got = {name: fetch(url, want) for name, (url, want) in pins.items()}
+    # recomp-update's files have the same name in every version: each version in a folder of its own
+    got = {name: fetch(url, want, url.split("/download/")[1] if url.startswith(UPDATE) else "") for name, (url, want) in pins.items()}
     setup = out / "setup"
     setup.mkdir(exist_ok=True)
     unpack_top(got["python"], setup / "python")
@@ -301,6 +312,10 @@ def main() -> None:
         windows_crt(setup / "lib/crt")
         for dll in WIN_DLLS:
             shutil.copy2(ROOT / "build/win/deps/bin" / dll, out / dll)
+    program = setup / ("recomp-update.exe" if args.target == "windows" else "recomp-update")
+    shutil.copy2(got["recomp-update"], program)
+    program.chmod(0o755)
+    shutil.copy2(got["recomp-update-licences"], setup / "recomp-update-licences.txt")
     copy_sources(setup / "src")
     size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file() and not p.is_symlink())
     print(f"{out}: {size / 2**20:.0f} MiB")
@@ -308,6 +323,7 @@ def main() -> None:
         # the package's tools run here: a quick proof before a setup relies on them
         subprocess.run([str(setup / "python/bin/python3"), "-I", "-c", "import numpy, lz4.block, fontTools.ttLib"], check=True)
         subprocess.run([str(setup / "zig/zig"), "version"], check=True)
+        subprocess.run([str(program), "--help"], check=True, stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

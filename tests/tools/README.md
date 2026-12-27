@@ -13,6 +13,7 @@ Tests of [`tools/`](../../tools/), mirrored from the source tree ([tests/README.
 | [git/](git/) | Tests of `tools/git/` |
 | [github/](github/) | Tests of `tools/github/` |
 | [i18n/](i18n/) | Tests of `tools/i18n/` |
+| [imagen/](imagen/) | Tests of `tools/imagen/` |
 | [mod/](mod/) | Tests of `tools/mod/` |
 | [prepare/](prepare/) | Tests of `tools/prepare/` |
 | [romfs/](romfs/) | Tests of `tools/romfs/` |

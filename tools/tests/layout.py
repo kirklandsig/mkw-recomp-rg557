@@ -18,6 +18,9 @@ never run (pytest skips folders named build by default). The rules, checked here
      ("import file mismatch"; 10/12/2026, test_fncensus.py of runtime/core/diag and of tools/analisis/bin, red CI on
      Windows).
 
+  6. A C snippet in a test that includes a Vulkan header names the types it uses instead, or the test skips without the
+     headers (pytest.skip): the CI's machines have none (red on 25 and 26/12/2026).
+
 Usage: uv run tools/tests/layout.py          check, exit 1 with what is wrong
        uv run tools/tests/layout.py --fix    rewrite the mirror's README.md files, then check
 """
@@ -27,6 +30,7 @@ from __future__ import annotations
 import argparse
 import ast
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -34,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TESTS = ROOT / "tests"
 FREE = ("_lib",)  # top folders of tests/ outside the mirror
 CODE = (".py", ".c", ".cpp", ".h")
+VULKAN = re.compile(r"^\s*#\s*include\s*[<\"]vulkan/", re.MULTILINE)
 
 
 def tracked(root: Path = ROOT) -> list[str]:
@@ -90,6 +95,10 @@ def problems(files: list[str], root: Path = ROOT) -> list[str]:
         if name.startswith("test_") and name in seen:
             out.append(f"{f}: {seen[name]} has the same name; pytest imports both as one module: add an _aspect")
         seen.setdefault(name, f)
+        path = root / f
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        if VULKAN.search(text) and "pytest.skip(" not in text and "skipif" not in text:
+            out.append(f"{f}: its C includes a Vulkan header, which the CI lacks: declare the types it uses, or skip without it")
     return out
 
 

@@ -4,8 +4,8 @@ with what the build needs, built as a release's runtime is, and removed.
 
 Why: 04/12/2026, uncommitted vk_tex_* changes sat on the files #1091 and #1092 had just changed; the fixes went from a
 worktree made by hand, and its build failed first for the missing scratchpad/vma link. The runtime built here
-is the package's (`--dist --runtime-only`): it cannot run `--probe-*` (it needs build/sysroot's libvpx and an
-mkwgame.so of the same RT_GAME_ID, which only a full build gives), so a probe still needs the main checkout's build.
+is the package's (`--dist --runtime-only`): it cannot run `--probe-*` nor replay a capture (it needs build/sysroot's libvpx and an
+mkwgame.so of the same RT_GAME_ID, which only a full build gives), so those need `game`, or the main checkout's build.
 Commits from the worktree go with `git push origin HEAD:main`.
 `game` builds what a run needs (07/12/2026, #388: the package's runtime refused every mkwgame.so on disk, whose
 RT_GAME_ID comes from runtime/cpu's headers, and build.py stopped twice: no build/generated, then one generated from
@@ -17,8 +17,9 @@ build/spirv lacks are translated: --base). Without them every draw is skipped an
 census). Runs take it with `MKW_RUN_BIN=scratchpad/wt-NAME/build/mkw`. `build` and `game` take minutes and every core:
 run them in the background.
 
-Usage: uv run tools/build/wt.py new NAME | build NAME | game NAME [--game DIR] | done NAME
+Usage: uv run tools/build/wt.py new NAME | sync NAME | build NAME | game NAME [--game DIR] | done NAME
   new   : scratchpad/wt-NAME at origin/main (fetched), with scratchpad/vma linked
+  sync  : the main checkout's files as they are now over it (uncommitted changes, new files, tests) and its mkw.ini
   build : the runtime into scratchpad/obj-NAME (about 5 min; run it in the background); prints FAILED/error lines
   game  : the full build with the game code into scratchpad/wt-NAME/build/mkw (gen ~1 min, build ~15 min) and the
           linked version's shaders (a few minutes over the main checkout's)
@@ -130,6 +131,35 @@ def game(name: str, game_dir: str) -> int:
     return 0
 
 
+def sync(name: str) -> int:
+    """The main checkout's files as they are now, uncommitted ones and tests included, and its mkw.ini: what was carried
+    by hand, a patch at a time, and forgotten (26/12/2026: runs refused for a missing test, or out of memory at 1440
+    lines without the settings)."""
+    wt, _ = paths(name)
+    if not wt.is_dir():
+        sys.exit(f"wt: no {wt} (`new {name}` first)")
+    at = out("git", "rev-parse", "HEAD", cwd=wt).strip()
+    names = out("git", "diff", "--name-only", "--no-renames", at).splitlines()
+    names += out("git", "ls-files", "--others", "--exclude-standard").splitlines()
+    copied = gone = 0
+    for rel in names:
+        src, dst = ROOT / rel, wt / rel
+        if src.is_file():
+            if not dst.is_file() or src.read_bytes() != dst.read_bytes():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                copied += 1
+        elif dst.is_file():
+            dst.unlink()
+            gone += 1
+    ini = ROOT / "build" / "mkw.ini"
+    if ini.is_file():
+        (wt / "build").mkdir(exist_ok=True)
+        shutil.copy2(ini, wt / "build" / "mkw.ini")
+    print(f"wt: {copied} files copied, {gone} removed, mkw.ini {'copied' if ini.is_file() else 'none'}: {wt}")
+    return 0
+
+
 def done(name: str) -> int:
     wt, obj = paths(name)
     if wt.exists():
@@ -141,13 +171,13 @@ def done(name: str) -> int:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("action", choices=("new", "build", "game", "done"))
+    ap.add_argument("action", choices=("new", "sync", "build", "game", "done"))
     ap.add_argument("name")
     ap.add_argument("--game", default=str(ROOT / "game"), help="game: the copy to link as game/ (default: ours)")
     a = ap.parse_args()
     if a.action == "game":
         sys.exit(game(a.name, a.game))
-    sys.exit({"new": new, "build": build, "done": done}[a.action](a.name))
+    sys.exit({"new": new, "sync": sync, "build": build, "done": done}[a.action](a.name))
 
 
 if __name__ == "__main__":

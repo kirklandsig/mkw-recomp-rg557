@@ -29,7 +29,7 @@ def main() -> None:
     with pkg.open("rb") as f:
         h = hashlib.file_digest(f, "sha256")
     base = a.url or f"http://{a.host}:{a.port}"
-    # the asset named as tools/build/release.py names it: update.py picks it by its suffix
+    # the asset named as tools/build/release.py names it: recomp-update picks it by its suffix
     name = f"mkw-recomp-{a.tag.lstrip('v')}-" + pkg.name.split("-", 3)[-1]
     rel = {"tag_name": a.tag, "draft": False, "prerelease": False,
            "assets": [{"name": name, "size": pkg.stat().st_size, "digest": "sha256:" + h.hexdigest(),

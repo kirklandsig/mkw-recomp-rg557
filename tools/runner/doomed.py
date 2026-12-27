@@ -45,6 +45,31 @@ def before(env: dict[str, str], binary: Path, root: Path) -> list[str]:
             "(tools/analisis/bin/seq_nodes.py makes it; a worktree: tools/build/wt.py game NAME)"]
 
 
+FPS = 30   # presents a second a run here makes at least once in a race (the 660M: 26-40)
+
+
+def unread(env: dict[str, str], binary: Path) -> list[str]:
+    """MKW_ names the binary does not hold: an older tree's runtime ignores them, and the run shows something else
+    (26/12/2026: MKW_GP_COURSE with a worktree built before it, the wrong course). The runner's own names are not the
+    runtime's: those its sources read."""
+    own = "\n".join(p.read_text(encoding="utf-8") for p in Path(__file__).parent.glob("*.py"))
+    asked = sorted(k for k in env if k.startswith("MKW_") and env[k] != "" and f'"{k}"' not in own)
+    if not asked:
+        return []
+    data = binary.read_bytes()
+    out = [k for k in asked if k.encode() + b"\0" not in data and b"\0" + k[4:].encode() + b"\0" not in data]
+    return [f"{binary} does not read {', '.join(out)}: a misspelt name, or a binary built before it (uv run "
+            "tools/run/envs.py REGEX lists them)"] if out else []
+
+
+def unreachable(env: dict[str, str], seconds: int | None) -> list[str]:
+    """A capture past the run's end (26/12/2026: frame 2500 in a run of 75 s at 26 frames a second)."""
+    at = env.get("MKW_CAPTURE_AT", "")
+    if not at.isdigit() or not seconds or int(at) <= seconds * FPS or on(env, "MKW_TURBO"):
+        return []
+    return [f"MKW_CAPTURE_AT={at} is past the end: {seconds} s make about {seconds * FPS} frames ({FPS} a second)"]
+
+
 class Doomed:
     """Fed the log as it grows; the reason once the run is of no use, else None."""
 

@@ -692,6 +692,10 @@ void vk_exec_shadow_walk(VkExecShadow *c, const VkExec *w, int what) {
     }
 }
 
+// The replay thread, before vk_exec_frame_log moves vk_exec_presented on: a frame without a draw keeps the census of
+// an older one, which is not its own.
+int vk_exec_frame_views(void) { return SH.frame == vk_exec_presented ? SH.runs : 0; }
+
 // The census of a draw on the replay thread (a chunk thread only reads the decision). 1: the draw is skipped.
 static int shadow_note(VkExec *ex) {
     shadow_init();

@@ -175,3 +175,19 @@ def test_extra_columns_are_metrics(tmp_path: Path) -> None:
     assert {"rep_cpu", "rep_kcyc"} <= every.keys()
     assert every["rep_kcyc"].significant and abs(every["rep_kcyc"].diff_ms - 6.0) < 0.01
     assert not every["rep_cpu"].significant
+
+
+def test_a_wait_of_a_few_frames_shows_in_the_tails(tmp_path: Path) -> None:
+    """One B frame in 15 waits 12 ms for the fence: the trimmed verdict says nothing, the tail line does (pready1)."""
+    rows = [HEADER]
+    for i in range(1200):
+        world = i * 50.0
+        side = int(int(world // 2000) % 4 in (1, 2))
+        fence = 12000 if side and i % 15 == 0 else 300
+        rows.append(f"{i}\t{world:.1f}\t{side}\t50000\t14000\t0\t0\t{fence}\t0\n")
+    p = tmp_path / "w.frames.tsv"
+    p.write_text("".join(rows))
+    assert not abstat.analyse([p], metric="fence")[0].significant
+    (line,) = abstat.tails([p])
+    assert line.startswith("  fence over 1 ms: A 0.0 %, B ") and "p99 A 0.3, B 12.0 ms" in line
+    assert 4 < float(line.split("B ")[1].split(" %")[0]) < 9

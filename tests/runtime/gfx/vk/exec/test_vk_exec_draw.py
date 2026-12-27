@@ -6,7 +6,7 @@
 - the shadow-map census (MKW_SHADOW_DRAWS): runs of draws into a shadow map and its distinct maps (8 at most) are
   counted; a second run is published to the queue order at once, on the replay thread only. The walk of a submission
   in chunks takes the census and commits it only if the frame did not turn over meanwhile (#600: chunk threads only
-  read it).
+  read it). vk_exec_frame_views answers with the runs of the frame being recorded, never an older frame's.
 - feedback_prepare / feedback_scan / FeedMemo: early-outs when !fb_dirty && !fbl_mask && !dopt_img; keys FeedMemo by
   texture id (bits 0..19) so sampler-only handle changes hit without re-querying sampled_sub; memoizes feedback_scan
   on fs_tex_serial rather than tex_serial.
@@ -66,6 +66,7 @@ static int vk_exec_res_numeric(uint64_t h, const GfxShaderRes *r, int storage) {
 static VkExecShadow SH;
 static int qo_few = 5, in_chunk;
 static uint64_t frame_now = 1;
+#define vk_exec_presented frame_now
 static int vk_exec_in_chunk(void) { return in_chunk; }
 static void nvn_qorder_views(int runs) { printf("views %d\n", runs); }
 static void shadow_init(void) {}
@@ -93,6 +94,15 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 10; i++) ex.shadow = 1, ex.rt.depth = &depth[i], shadow_count(&SH, &ex, 1, 1);
         printf("runs %d maps %d qo_few %d\n", SH.runs, SH.nmaps, qo_few);
     }
+    if (!strcmp(s, "views")) {   // two views, then a frame without a draw
+        int none = vk_exec_frame_views();
+        shadow_frame();
+        for (int i = 0; i < 3; i++) ex.shadow = i != 1, shadow_count(&SH, &ex, ex.shadow, 0);
+        int two = vk_exec_frame_views();
+        frame_now++;
+        int next = vk_exec_frame_views();
+        printf("before %d, split %d, next %d\n", none, two, next);
+    }
     if (!strcmp(s, "walk")) {   // argv[2]: the frame turns over during the walk
         VkExecShadow c;
         vk_exec_shadow_walk(&c, NULL, VK_SHADOW_BEGIN);
@@ -115,7 +125,8 @@ def exe(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "shadow_h.inc": srccut.between(HEADER, "typedef struct {\n    uint64_t frame;", "void vk_exec_shadow_walk("),
         "draw.inc": srccut.function(SOURCE, "static void cs_answers(")
         + srccut.function(SOURCE, "static void shadow_count(")
-        + srccut.function(SOURCE, "void vk_exec_shadow_walk("),
+        + srccut.function(SOURCE, "void vk_exec_shadow_walk(")
+        + srccut.function(SOURCE, "int vk_exec_frame_views("),
     }
     flags = ("-std=gnu11", "-Wall", "-Werror", "-Wno-unused-function")
     return srccut.build(tmp_path_factory.mktemp("vk_exec_draw"), HARNESS, cuts, flags=flags)
@@ -147,6 +158,10 @@ def test_int_images_off_keeps_them_float(exe: Path) -> None:
 def test_shadow_census_counts_runs_and_maps(exe: Path) -> None:
     # the second run is published at once (and resets the few-views count); 10 maps, 8 kept
     assert out(exe, "census") == ["views 2", "views 3", "runs 3 maps 8 qo_few 0"]
+
+
+def test_the_views_are_the_frames_own(exe: Path) -> None:
+    assert out(exe, "views") == ["before 0, split 2, next 0"]
 
 
 def test_the_walk_commits_its_census(exe: Path) -> None:

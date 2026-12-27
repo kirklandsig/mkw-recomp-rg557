@@ -506,6 +506,7 @@ void vk_sparse_tail_free(void *alloc);   // vk_defer_call target: vmaFreeMemory 
 int vk_sparse_is(VkImage img);   // 1: img is a sparse image made by vk_sparse_create
 // Tile slots live, slots that found no memory, tile blocks placed outside device-local memory (probe-vkmem, #63).
 void vk_sparse_counts(int64_t *slots, int64_t *failed, int64_t *host_blocks);
+uint64_t vk_sparse_slot_bytes(const VkImage *img, int n);   // of the live tile slots those images name, each once
 void vk_sparse_binds_now(void);   // issues the pending binds (vk_upload_flush, before its batch)
 void vk_sparse_remap(uint64_t addr, uint64_t size);
 // A copy or a pass wrote the region (w == 0: the whole level) of img: counted when img is sparse.
@@ -625,6 +626,7 @@ void vk_mem_defer_idle(int on);                    // around destroying what the
 void vk_mem_defer_use(uint64_t use);               // around a deferred destruction: MKW_GPU_GUARD's last part using it
 uint64_t vk_mem_defer_fence(uint64_t fence);       // returns the previous value; around a deferred destruction: wait for that submission (0: off)
 void vk_mem_collect(void);                         // frees what has completed
+void vk_mem_collect_try(void);                     // the same, or nothing while another thread is inside an upload
 // phys_host_chunks: physical pool chunks backed outside device-local memory (it was full); phys_failed_chunks: left empty.
 typedef struct {
     uint64_t imported_pools, physical_pools, virtual_pools, import_failures, upload_batches, phys_host_chunks,
@@ -816,6 +818,8 @@ typedef struct {
     // uncompressed), and the part of it not looked up for more than 64 / 512 / 4096 queue submits (the line gives the
     // epoch too, so submits per frame can be read). VRAM plan, 21/11/2026.
     uint64_t cls_bytes[4], cls_n[4], idle_bytes[3], idle_n[3];
+    // The same of the sparse images' tile slots: images, all their slots' bytes, and those only idle images name
+    uint64_t tile_n, tile_bytes, tile_idle[3];
     uint64_t size_bytes[3], size_n[3];   // sampled images by longest side: <512, 512-1023, >=1024
     // Live and released entries whose memory is not device-local: VMA's AUTO_PREFER_DEVICE puts an image in the host
     // heap once the device-local one is at MKW_GPU_MEM_LIMIT's cap, where an allocation does not fail.
@@ -825,7 +829,7 @@ typedef struct {
     uint64_t gpu_target_bytes, gpu_target_n;
     uint32_t epoch;
 } VkTexCensus;
-void vk_texture_census(VkTexCensus *s);
+int vk_texture_census(VkTexCensus *s, int wait);    // 0 (s zero): wait is 0 and another thread holds the textures
 void vk_texture_shutdown(void);                     // vk_mem_shutdown calls it
 void vk_texture_new_submit(void);                   // a queue submit starts: draw bindings check storage again
 uint32_t vk_texture_epoch(void);                    // the write-watch snapshot epoch vk_texture_new_submit started

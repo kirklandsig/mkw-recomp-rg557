@@ -26,7 +26,6 @@ import gamesource  # noqa: E402  (after prepare: it puts recomp/ on the path)
 import gamecode  # noqa: E402
 import machine  # noqa: E402
 import spec  # noqa: E402
-import update  # noqa: E402
 from nupkit import layered_nup  # noqa: E402
 
 
@@ -222,138 +221,6 @@ def test_early_setup_log_preserves_alias(tmp_path: Path) -> None:
     assert "setup: " in log and str(alias) in log
 
 
-def test_versions() -> None:
-    assert update.version_key("0.1.2-12-g1c15097") == (0, 1, 2)
-    assert update.version_key("v0.1.10") > update.version_key("0.1.9")
-    assert update.version_key("dev") is None
-
-
-@pytest.mark.parametrize("os_name", ["linux", "linux-aarch64", "windows"])
-@pytest.mark.parametrize("damage", ["none", "size", "digest"])
-def test_fetch_update_package(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], os_name: str, damage: str
-) -> None:
-    """Both Linux architectures stage an executable AppImage; only Windows extracts a ZIP, after integrity checks."""
-    import hashlib
-    import zipfile
-
-    payload = b"synthetic update payload; never executed\n"
-    source = tmp_path / "download"
-    if os_name == "windows":
-        with zipfile.ZipFile(source, "w") as archive:
-            archive.writestr("mkw-recomp/mkw.exe", payload)
-    else:
-        source.write_bytes(payload)
-    data = source.read_bytes()
-    asset = {
-        "name": "mkw-recomp-v9.8.7" + update.ASSET_SUFFIX[os_name],
-        "size": len(data) + (damage == "size"),
-        "digest": "sha256:" + ("0" * 64 if damage == "digest" else hashlib.sha256(data).hexdigest()),
-        "browser_download_url": source.as_uri(),
-    }
-    metadata = tmp_path / "release.json"
-    metadata.write_text(json.dumps({
-        "tag_name": "v9.8.7", "draft": False, "prerelease": False,
-        "assets": [dict(asset, name="mkw-recomp-v9.8.7" + suffix) for suffix in update.ASSET_SUFFIX.values()],
-    }))
-    real_get = update.get
-
-    def local_get(url: str, timeout: int, *, token: str = ""):
-        # Redirect only the release API to a local JSON file; selection, reads and staging use production code.
-        if url == f"https://api.github.com/repos/{update.REPO}/releases/latest":
-            url = metadata.as_uri()
-        else:
-            assert url == source.as_uri(), f"unexpected network request: {url}"
-        return real_get(url, timeout)
-
-    monkeypatch.setattr(update, "get", local_get)
-    dest = (tmp_path / ODD).resolve()
-    monkeypatch.setattr(sys, "argv", ["update.py", "fetch", "--os", os_name, "--tag", "v9.8.7", "--dest", str(dest)])
-    part = dest / (asset["name"] + ".part")
-    if damage != "none":
-        with pytest.raises(SystemExit) as exited:
-            update.main()
-        assert exited.value.code == 1
-        assert not part.exists() and not list(dest.iterdir())
-        output = capsys.readouterr()
-        assert "error fetch " in output.out and "came damaged" in output.out and "ready " not in output.out
-        assert not output.err
-        return
-    update.main()
-    out = dest / "new/mkw-recomp/mkw.exe" if os_name == "windows" else dest / asset["name"]
-    assert out.read_bytes() == payload and not part.exists()
-    ready = out.parent if os_name == "windows" else out
-    assert f"ready {ready}\n" in capsys.readouterr().out
-    if os_name != "windows":
-        assert not (dest / "new").exists()
-        if os.name != "nt":
-            assert out.stat().st_mode & 0o777 == 0o755
-
-
-@pytest.mark.parametrize("os_name", ["linux", "windows"])
-@pytest.mark.parametrize("level", ["v2", None])
-def test_noavx2_package_updates_to_its_own_kind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, os_name: str, level: str | None
-) -> None:
-    """A -noavx2 package (setup/cpu-level = v2, release.py --cpu noavx2) takes the -noavx2 asset of the release, on
-    Linux too (discussion #833); without the marker, the normal one. The normal one would not start on its CPU."""
-    script = tmp_path / "setup/src/prepare/update.py"   # update.py reads the marker at parents[3]: setup/cpu-level
-    if level:
-        (tmp_path / "cpu-level").write_text(level + "\n")
-    monkeypatch.setattr(update, "__file__", str(script))
-    names = [f"mkw-recomp-v9.8.7{s}" for s in (*update.ASSET_SUFFIX.values(), *update.NOAVX2_SUFFIX.values())]
-    release = {"tag_name": "v9.8.7", "assets": [{"name": n} for n in names]}
-    monkeypatch.setattr(update, "release_json", lambda endpoint, game: release)
-    tag, asset = update.latest_asset(os_name)
-    want = (update.NOAVX2_SUFFIX if level else update.ASSET_SUFFIX)[os_name]
-    assert tag == "v9.8.7" and asset["name"] == "mkw-recomp-v9.8.7" + want
-
-
-@pytest.mark.parametrize("failure", ["incomplete", "reset"])
-def test_fetch_interrupted_download(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str,
-) -> None:
-    import hashlib
-    import http.client
-    import io
-
-    first, last = b"first chunk", b"last chunk"
-
-    class InterruptedResponse(io.BytesIO):
-        def read(self, size: int = -1) -> bytes:
-            if self.tell() == 0:
-                return super().read(size)
-            if failure == "incomplete":
-                raise http.client.IncompleteRead(b"", len(last))
-            raise ConnectionResetError("connection reset")
-
-    asset = {
-        "name": "mkw-recomp-v9.8.7-x86_64.AppImage",
-        "size": len(first + last),
-        "digest": "sha256:" + hashlib.sha256(first + last).hexdigest(),
-        "browser_download_url": "https://example.invalid/download",
-    }
-    monkeypatch.setattr(update, "latest_asset", lambda os_name, game: ("v9.8.7", asset))
-    monkeypatch.setattr(update, "get", lambda *_: InterruptedResponse(first))
-    monkeypatch.setattr(sys, "argv", ["update.py", "fetch", "--os", "linux", "--tag", "v9.8.7", "--dest", str(tmp_path)])
-
-    with pytest.raises(SystemExit) as exited:
-        update.main()
-
-    assert exited.value.code == 1
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == f"progress {len(first)} {asset['size']}"
-    assert len(lines) == 2 and lines[1].startswith("error fetch ")
-    assert not list(tmp_path.iterdir())
-
-    monkeypatch.setattr(update, "get", lambda *_: io.BytesIO(first + last))
-    update.main()
-    out = tmp_path / asset["name"]
-    assert out.read_bytes() == first + last
-    assert capsys.readouterr().out.splitlines()[-1] == f"ready {out.resolve()}"
-    assert list(tmp_path.iterdir()) == [out]
-
-
 def test_romfs_version_matches_main() -> None:
     # #315: 1.0.0's exefs/main with 1.8.0's RomFS passed the file count and crashed while warming up
     import versions
@@ -390,31 +257,6 @@ def test_check_refuses_other_romfs(tmp_path: Path, monkeypatch, product: int, ok
         with pytest.raises(prepare.Failed) as e:
             prepare.check(tmp_path, tmp_path)
         assert "RomFS 1.8.0, exefs/main 1.0.0" in str(e.value)
-
-
-@pytest.mark.parametrize("name", ["stale.old", "setup.old"])
-def test_clean_removes_old(tmp_path: Path, name: str) -> None:
-    game = tmp_path / ODD
-    (game / "update").mkdir(parents=True)
-    old = game / name
-    old.mkdir() if name == "setup.old" else old.write_text("x")
-    (game / "mkw.exe").write_text("keep")
-    update.clean(type("A", (), {"game": game, "previous": None})())
-    assert not old.exists() and not (game / "update").exists() and (game / "mkw.exe").exists()
-
-
-def test_clean_keeps_previous(tmp_path: Path) -> None:
-    # with --previous the replaced files go to update-previous/ under their own names, for the Tools page's Undo
-    game = tmp_path / ODD
-    (game / "update-previous").mkdir(parents=True)
-    (game / "update-previous/gone.dll").write_text("older still")
-    (game / "mkw.exe.old").write_text("0.1.10")
-    (game / "lang.old").mkdir()
-    update.clean(type("A", (), {"game": game, "previous": "0.1.10"})())
-    keep = game / "update-previous"
-    assert (keep / "mkw.exe").read_text() == "0.1.10" and (keep / "lang").is_dir()
-    assert (keep / "version").read_text().strip() == "0.1.10" and not (keep / "gone.dll").exists()
-    assert not list(game.glob("*.old"))
 
 
 def test_package_sources_import(tmp_path: Path) -> None:
@@ -480,7 +322,7 @@ def test_setup_preserves_short_alias_for_warmup(tmp_path: Path, monkeypatch: pyt
         return SimpleNamespace(returncode=0, stdout="")
 
     monkeypatch.setattr(prepare, "own_children", lambda: None)
-    monkeypatch.setattr(prepare.update, "ca_file", lambda: None)
+    monkeypatch.setattr(prepare.certs, "ca_file", lambda: None)
     monkeypatch.setattr(prepare, "STEPS", ("check", "warm"))
     monkeypatch.setattr(prepare, "check", lambda *args: (source / "exefs", source / "romfs",
                                                        SimpleNamespace(name="test")))
@@ -524,7 +366,7 @@ def test_warm_key_names_the_gpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         return SimpleNamespace(returncode=0, stdout=GPU + "\n" if argv[1] == "--gpu-key" else "")
 
     monkeypatch.setattr(prepare, "own_children", lambda: None)
-    monkeypatch.setattr(prepare.update, "ca_file", lambda: None)
+    monkeypatch.setattr(prepare.certs, "ca_file", lambda: None)
     monkeypatch.setattr(prepare, "STEPS", ("check", "warm"))
     monkeypatch.setattr(prepare, "check", lambda *args: (source / "exefs", source / "romfs",
                                                        SimpleNamespace(name="test")))
@@ -851,7 +693,7 @@ def loose_romfs_setup(
 
     monkeypatch.setattr(prepare, "STEPS", ("check", "exefs", "romfs"))
     monkeypatch.setattr(prepare, "own_children", lambda: None)
-    monkeypatch.setattr(prepare.update, "ca_file", lambda: None)
+    monkeypatch.setattr(prepare.certs, "ca_file", lambda: None)
     monkeypatch.setattr(prepare.build, "game_id", lambda: "synthetic")
     # setup.lock is held until the process ends; here every run shares this process, and a run that exits early leaves
     # its open lock file in the SystemExit traceback pytest.raises keeps, so the next run would wait for it forever
@@ -1029,8 +871,8 @@ def test_ca_file_with_an_unreadable_windows_store(monkeypatch, tmp_path):
     def broken(*args, **kwargs):
         raise OSError(-2146881269, "invalid ASN1 tag")
 
-    monkeypatch.setattr(prepare.update.ssl, "create_default_context", broken)
-    assert prepare.update.ca_file() == str(pem)
+    monkeypatch.setattr(prepare.certs.ssl, "create_default_context", broken)
+    assert prepare.certs.ca_file() == str(pem)
 
 
 @pytest.mark.parametrize("contents", ["", "-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----\n"])
@@ -1076,7 +918,7 @@ def test_valid_custom_ca_used_alone(monkeypatch, tmp_path):
 
 def test_stale_ssl_cert_file_falls_back(monkeypatch, tmp_path, capsys):
     """Issue #1301: a stale SSL_CERT_FILE pointing to a missing file raised FileNotFoundError ([Errno 2]) in
-    spec.https_context, caused update.ca_file to skip exporting the bundled CA, and should be warned and dropped by
+    spec.https_context, caused certs.ca_file to skip exporting the bundled CA, and should be warned and dropped by
     prepare.configure_tls."""
     missing = str(tmp_path / "missing-ca.pem")
     monkeypatch.setenv("SSL_CERT_FILE", missing)
@@ -1085,13 +927,13 @@ def test_stale_ssl_cert_file_falls_back(monkeypatch, tmp_path, capsys):
     assert ctx.verify_mode == ssl.CERT_REQUIRED
     assert ctx.check_hostname
     # prepare.configure_tls warns to stderr and removes the stale variable when the system store works
-    monkeypatch.setattr(prepare.update, "ca_file", lambda: None)
+    monkeypatch.setattr(prepare.certs, "ca_file", lambda: None)
     prepare.configure_tls()
     err = capsys.readouterr().err
     assert f"SSL_CERT_FILE={missing}" in err
     assert "ignored" in err
     assert "SSL_CERT_FILE" not in os.environ
-    # update.ca_file does not treat a missing SSL_CERT_FILE as valid when the system store is unusable
+    # certs.ca_file does not treat a missing SSL_CERT_FILE as valid when the system store is unusable
     monkeypatch.undo()
     monkeypatch.setenv("SSL_CERT_FILE", missing)
     pem = tmp_path / "Lib/site-packages/pip/_vendor/certifi/cacert.pem"
@@ -1102,8 +944,8 @@ def test_stale_ssl_cert_file_falls_back(monkeypatch, tmp_path, capsys):
     def broken(*args, **kwargs):
         raise OSError(-2146881269, "invalid ASN1 tag")
 
-    monkeypatch.setattr(prepare.update.ssl, "create_default_context", broken)
-    assert prepare.update.ca_file() == str(pem)
+    monkeypatch.setattr(prepare.certs.ssl, "create_default_context", broken)
+    assert prepare.certs.ca_file() == str(pem)
 
 
 def test_ssl_context_adds_the_bundled_roots(monkeypatch, tmp_path):
@@ -1119,9 +961,9 @@ def test_ssl_context_adds_the_bundled_roots(monkeypatch, tmp_path):
     rest.write_text("".join(pems[1:]))
     monkeypatch.setenv("SSL_CERT_FILE", str(one))
     monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path / "none"))
-    monkeypatch.setattr(prepare.update, "bundled_ca", lambda: str(rest))
+    monkeypatch.setattr(prepare.certs, "bundled_ca", lambda: str(rest))
     assert ssl.create_default_context().cert_store_stats()["x509_ca"] == 1
-    assert prepare.update.ssl_context().cert_store_stats()["x509_ca"] == len(pems)
+    assert prepare.certs.ssl_context().cert_store_stats()["x509_ca"] == len(pems)
 
 
 def test_redo_copies_if_missing(tmp_path: Path) -> None:
@@ -1301,3 +1143,10 @@ def test_a_compiler_that_fails_leaves_the_python_translator(tmp_path: Path) -> N
     assert shaderstep.native_translator(tmp_path, [str(tmp_path / "no-compiler")]) is None
     failing = [sys.executable, "-c", "raise SystemExit(1)"]
     assert shaderstep.native_translator(tmp_path, failing) is None
+
+
+def test_an_update_s_record_makes_its_folder(tmp_path: Path) -> None:
+    """--next writes its record in setup-next/ before anything else is there: a played version whose warm key had no GPU
+    ended the preparation in its check, and the update was set up at its start instead (27/12/2026)."""
+    prepare.save_state(tmp_path / "setup-next", {"done": {}})
+    assert (tmp_path / "setup-next/setup-state.json").is_file()

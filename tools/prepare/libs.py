@@ -9,7 +9,7 @@ player may have put a newer DLSS there on purpose. The gamepad mappings are ours
 pin changes. SDL knows no mapping for many controllers that arrive as plain joysticks (an 8BitDo Ultimate 2dc8:3012
 and a Legion Go S in RecompLauncher's reviews, a GameSir in #1187), and the community's file has most of them.
 
-Output: one event per line on stdout, as update.py's:
+Output: one event per line on stdout, as prepare.py's:
   missing  "need <feature> <file> <bytes>" for each absent file, then "done"
   fetch    "progress <done> <total>" (bytes of all the files fetched), "ready <file>" each, then "done"
   any      "error <command> <message>"
@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from update import FETCH_TIMEOUT, emit, ssl_context  # noqa: E402
+from certs import FETCH_TIMEOUT, emit, ssl_context  # noqa: E402
 
 TABLE = Path(__file__).resolve().with_name("libs.tsv")
 

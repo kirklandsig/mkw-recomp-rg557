@@ -281,6 +281,9 @@ void *vk_staging_try(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
     return r == VK_SUCCESS ? info.pMappedData : NULL;
 }
 
+// Whether this thread holds cmd_lock (it is inside a vk_upload_begin).
+int vk_upload_held(void) { return __atomic_load_n(&cmd_lock.owner, __ATOMIC_RELAXED) == plat_thread_id(); }
+
 // Out of memory: released and idle textures go (vk_texture_trim), and, with no vk_upload_begin open (this thread's or
 // another's: the lock waits for it), the open batch is sent and waited for; then the GPU and the batches in flight are
 // waited for and what they held is freed. What was released or evicted while the batch was open waits for it (defer),
@@ -292,7 +295,7 @@ void vk_mem_relieve(uint64_t bytes, const char *what) {
     uint64_t t0 = plat_now_ns();
     vk_texture_trim(bytes);
     plat_once(&cmd_once, cmd_init, NULL);
-    if (__atomic_load_n(&cmd_lock.owner, __ATOMIC_RELAXED) != plat_thread_id()) vk_sparse_binds_now();   // as vk_upload_flush
+    if (!vk_upload_held()) vk_sparse_binds_now();   // as vk_upload_flush
     plat_rmutex_lock(&cmd_lock);
     int outside = !depth;
     if (outside) vk_upload_flush(1);
@@ -362,8 +365,8 @@ uint64_t vk_upload_flush(int wait) {
     // The sparse binds still pending first, as a frame part does (vk_sync.c): a copy in this batch into a tile mapped
     // since the last submission (WriteTexels) landed on unbound memory and was lost (probe-vkmem's sparse tile,
     // 24/11/2026). Before cmd_lock, and not when this thread already holds it (vk_mem_relieve, a flush inside
-    // vk_upload_begin): the binds take sp_lock, and slot_get takes cmd_lock under sp_lock, so taking sp_lock
-    // under cmd_lock would invert that order.
+    // vk_upload_begin): sp_lock -> cmd_lock, the inverse, was slot_get's order when this was written (73968b7f). Nothing
+    // records an upload under sp_lock any more (vk_sparse.c fills_drain).
     if (__atomic_load_n(&cmd_lock.owner, __ATOMIC_RELAXED) != plat_thread_id()) vk_sparse_binds_now();
     plat_rmutex_lock(&cmd_lock);
     VkCtx *c = vk_ctx();
@@ -479,6 +482,18 @@ void vk_mem_collect(void) {
     if (!c) return;
     plat_once(&cmd_once, cmd_init, NULL);
     plat_rmutex_lock(&cmd_lock);
+    collect_locked(c);
+    plat_rmutex_unlock(&cmd_lock);
+}
+
+// The completion thread's (vk_sync.c): not while another thread is inside an upload. That one may be waiting for this
+// thread to say a submission is done (staging out of memory, wait_and_collect), and with two of them in flight the first
+// one's collect stopped here for good. The next completion or vk_upload_flush frees what this one leaves.
+void vk_mem_collect_try(void) {
+    VkCtx *c = vk_ctx();
+    if (!c) return;
+    plat_once(&cmd_once, cmd_init, NULL);
+    if (!plat_rmutex_trylock(&cmd_lock)) return;
     collect_locked(c);
     plat_rmutex_unlock(&cmd_lock);
 }

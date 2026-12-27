@@ -9,9 +9,12 @@
 # Needs Mesa's lavapipe (Arch: vulkan-swrast; Debian: mesa-vulkan-drivers), or its ICD file in LVP_ICD, the Khronos
 # validation layer and ~10 GB of memory (JOB_MEM, default 9500M). The first run of a capture also builds the pipelines
 # (~3 min). Exit code 1 on a crash or a validation error.
+# Only with REPLAY_CPU=1, for what cannot be tried on the GPU: it takes every core for minutes and ~10 GB, and what a GPU
+# replay (replay.sh) answers is answered there.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 cap=${1:?usage: replay_cpu.sh CAPTURE_DIR [NAME]} name=${2:-cpu}
+[ "${REPLAY_CPU:-}" = 1 ] || { echo "${0##*/}: draws on the CPU: use tools/test/replay.sh, or REPLAY_CPU=1 for what cannot run on the GPU" >&2; exit 2; }
 icd=${LVP_ICD:-$(compgen -G '/usr/share/vulkan/icd.d/lvp_icd*.json' | head -1 || true)}
 [ -n "$icd" ] || { echo "replay_cpu.sh: no lavapipe ICD in /usr/share/vulkan/icd.d (set LVP_ICD)" >&2; exit 2; }
 if [ -n "$(find runtime -newer build/mkw \( -name '*.c' -o -name '*.h' -o -name '*.cpp' \) -print -quit)" ]; then
@@ -20,7 +23,7 @@ fi
 out=$cap/$name
 rm -rf "$out"; mkdir -p "$out"
 status=0
-VK_DRIVER_FILES=$icd MKW_VK_VALIDATION=1 MKW_GPU_GUARD=1 JOB_MEM=${JOB_MEM:-9500M} \
+VK_DRIVER_FILES=$icd MKW_CPU_DEVICE=1 MKW_VK_VALIDATION=1 MKW_GPU_GUARD=1 JOB_MEM=${JOB_MEM:-9500M} \
   tools/run/job.sh run "replay-cpu-$name" build/mkw --replay "$cap" --out "$out/img" --tag f > "$out/log" 2>&1 || status=1
 grep -E "vk caps: .*api" "$out/log" | cut -c1-160 || true
 grep -E "^replay:.*presents" "$out/log" || { echo "FAILED: it did not reach the end ($out/log)"; tail -3 "$out/log"; status=1; }

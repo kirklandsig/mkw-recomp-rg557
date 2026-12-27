@@ -48,25 +48,27 @@ void rt_log(const char *, ...) {}
 bool cfg_bool(const char *) { return auto_check; }
 const char *cfg_game_dir() { return "game"; }
 bool installable(const char *, char *, size_t) { return packaged; }
-bool find_tools(const char *, char *python, char *script, size_t) {
-    strcpy(python, "python");
-    strcpy(script, "update.py");
+bool update_tool(const char *, char *tool, size_t) {
+    strcpy(tool, "recomp-update");
     return packaged;
 }
+void update_env() {}
+const char *update_repo() { return "owner/name"; }
+const char *replaced(const char *) { return "here"; }
+const char *package_end(const char *) { return ".AppImage"; }
 int setup_step_index(const char *) { return -1; }
 void prepare_next() {}
 bool updates_managed_externally() { return managed; }
 """
 
 READ_WRITE = r"""
-static bool read_lines(const char *, char *, size_t, char *, size_t) { return false; }
 static bool write_lines(const char *, const char *, const char *) { return true; }
 static bool spawn(const char *const *args, bool preparing) {
     if (!spawn_ok) return false;
     // Both commands need the selected installation's cache, even when the executable lives elsewhere.
     bool game = false;
     for (int i = 0; args[i]; ++i)
-        if (!strcmp(args[i], "--game") && args[i+1] && !strcmp(args[i+1], "game")) game = true;
+        if (!strcmp(args[i], "--cache") && args[i+1] && !strcmp(args[i+1], "game/cache")) game = true;
     if (!game) abort();
     ++launches;
     g_proc = &process;
@@ -89,7 +91,7 @@ int main(int argc, char **argv) {
     if (g_proc) reader(nullptr);
     if (!strcmp(argv[4], "retry")) {
         update_fetch_start(".");
-        lines = "error fetch GitHub rate limit reached. Try again later.\n";
+        lines = "error GitHub rate limit reached. Try again later.\n";
         exit_code = 1;
         if (g_proc) reader(nullptr);
     }
@@ -118,11 +120,12 @@ def check_probe(tmp_path_factory):
     source, exe = path / "check.cpp", path / "check.exe"
     source.write_text(
         STUBS
-        + cut("static SDL_Mutex *g_lock", "// The package's Python")
+        + "static bool read_lines(const char *, char *, size_t, char *, size_t) { return false; }\n"
+        + cut("static SDL_Mutex *g_lock", "// The package's recomp-update")
         + cut("static void ready_mark(", "static bool spawn(")
         + READ_WRITE
         + cut("static int SDLCALL reader(", "static bool spawn(")
-        + cut("void update_check_start(", "// The mark the next start reads")
+        + cut("void update_check_start(", "// The small files of the update")
         + DRIVER,
         encoding="utf-8",
     )
@@ -133,11 +136,11 @@ def check_probe(tmp_path_factory):
 @pytest.mark.parametrize(("mode", "line", "code", "scenario", "expected"), [
     ("disabled", "latest\n", 0, "normal", "0 idle"),
     ("automatic", "latest\n", 0, "normal", "1 idle"),
-    ("automatic", "error check offline\n", 1, "normal", "1 idle"),
+    ("automatic", "error offline\n", 1, "normal", "1 idle"),
     ("manual", "latest\n", 0, "normal", "1 current"),
     ("manual", "update v0.1.16 100\n", 0, "normal", "1 offer"),
     ("manual", "update v0.1.16 100\n", 0, "retry", "2 failed GitHub rate limit reached. Try again later."),
-    ("manual", "error check offline\n", 1, "normal", "1 failed offline"),
+    ("manual", "error offline\n", 1, "normal", "1 failed offline"),
     ("manual", "", 1, "normal", "1 failed the update check stopped"),
     ("manual", "", 0, "spawn-failed", "0 failed could not spawn"),
     ("manual", "", 0, "unpackaged", "0 failed this installation cannot check for updates"),

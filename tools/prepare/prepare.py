@@ -35,7 +35,7 @@ Usage: python prepare.py --source DIR|FILE.nup --game DIR [--runtime DIR] [--rom
                          [--target linux|windows] [--next --port VER]
 --recomplauncher with --romfs copy reports fractional progress, marks a completed Easy Setup and ends a failed one with
 its reason in words, as wrong-input when it is the copy of the game.
-Without --source (the launcher after an update, tools/prepare/update.py): the copy and the RomFS mode of the last
+Without --source (the launcher after an update, runtime/ui/launcher/launcher_update.cpp): the copy and the RomFS mode of the last
 setup in --game, from its setup-state.json; only the steps whose key changed run again.
 --next (an update while the player keeps playing): the outputs the game reads go to <game>/setup-next/, warm's caches
 too, and cleanup waits; the next run without --next of that --port version moves them into place first (nextsetup.py).
@@ -130,7 +130,7 @@ from shaderstep import (  # noqa: F401  (spec_command: tests/tools/prepare/test_
     tonemap_key,
     translator_key,
 )
-import update  # (ca_file)
+import certs
 import libs  # (refresh: the community's gamepad mappings)
 
 PREP_VERSION = 1  # bump when a step's output changes meaning: every step runs again
@@ -299,6 +299,7 @@ def load_state(game: Path) -> dict:
 
 def save_state(game: Path, state: dict) -> None:
     state["version"] = PREP_VERSION
+    game.mkdir(exist_ok=True)  # setup-next/, before its seeding
     p = game / "setup-state.json"
     p.with_suffix(".tmp").write_text(json.dumps(state, indent=1))
     p.with_suffix(".tmp").replace(p)
@@ -314,7 +315,7 @@ def configure_tls() -> None:
             file=sys.stderr,
         )
         del os.environ["SSL_CERT_FILE"]
-    if ca := update.ca_file():  # spec.py downloads NVIDIA's redistributables with this Python (issue #102, NixOS)
+    if ca := certs.ca_file():  # spec.py downloads NVIDIA's redistributables with this Python (issue #102, NixOS)
         os.environ["SSL_CERT_FILE"] = ca
 
 

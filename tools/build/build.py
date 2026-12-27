@@ -541,6 +541,26 @@ def windows_host_ninja(text: str) -> str:
     return "\n".join(drive.sub(r"\1$:", line) if line.startswith("build ") else line for line in text.split("\n"))
 
 
+def run_ninja(cmd: list[str]) -> int:
+    """Runs it with its output passed on; a failure's last line is BUILD FAILED with the first error, so a cut output
+    (`| tail -1`) shows it. 26/12/2026: 21 of a day's 43 builds were read through tail, and one's failure went unseen."""
+    if sys.stdout.isatty():   # ninja's own progress line needs the terminal
+        code = subprocess.run(cmd, check=False).returncode
+        first = "see above"
+    else:
+        first = ""
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as p:
+            assert p.stdout
+            for line in p.stdout:
+                print(line, end="", flush=True)
+                if not first and ("error:" in line or line.startswith("FAILED")):
+                    first = line.strip() if "error:" in line else ""
+            code = p.wait()
+    if code:
+        print(f"BUILD FAILED ({code}): {first or 'no error line'}", flush=True)
+    return code
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--gen", type=Path, default=None,
@@ -672,7 +692,7 @@ def main() -> None:
         write_compile_db(args.out / "build.ninja")
     cmd = ["ninja", "-f", str(args.out / "build.ninja"), "-j", str(jobs)] + (["-n"] if args.dry_run else [])
     print(f"{' '.join(cmd)}  ({jobs} jobs)")
-    sys.exit(subprocess.run(cmd, check=False).returncode)
+    sys.exit(run_ninja(cmd))
 
 
 def write_compile_db(ninja: Path) -> None:

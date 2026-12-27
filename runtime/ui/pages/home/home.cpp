@@ -101,33 +101,36 @@ std::vector<UiReg> HomeItems(uint32_t kind) {
 // chips, the version at the right.
 void TopBar(kit::Ui &ui, const ShellCtx &ctx, const char *update_tag) {
     const kit::Palette &p = ui.theme.pal;
-    const float cy = ui.theme.m.top_bar / 2, h = 88;
+    const kit::HomeMetrics &hm = ui.theme.home;
+    const float cy = ui.theme.m.top_bar / 2, h = hm.chip, icon_y = cy - hm.chip_icon / 2, disc_r = hm.chip_disc / 2;
+    const float text_dx = hm.chip_pad + hm.chip_disc + hm.chip_gap;
     float x = ui.theme.m.margin;
     ui.BeginGroup("home.top");
     const auto chip = [&](const std::string &id, const std::string &icon, bool solid, uint32_t disc, const std::string &text, const std::string &badge,
                           bool dot, bool enabled, const kit::Art &art) -> bool {
-        const float em = ui.theme.type.body, tw = std::min(420.0f, ui.TextWidth(Weight::SemiBold, em, text));
-        const float bw = badge.empty() ? (dot ? 30.0f : 0.0f) : ui.TextWidth(Weight::Bold, 22, badge) + 28 + 14;
-        const float w = 12 + 64 + 18 + tw + bw + 28;
+        const float em = ui.theme.type.body, tw = std::min(hm.chip_text, ui.TextWidth(Weight::SemiBold, em, text));
+        const float bw = badge.empty() ? (dot ? 30.0f : 0.0f) : ui.TextWidth(Weight::Bold, hm.badge_text, badge) + 3 * hm.badge_pad;
+        const float w = text_dx + tw + bw + hm.chip_end;
+        const float icon_x = x + hm.chip_pad + disc_r - hm.chip_icon / 2;
         const float keep = ui.SetAlpha(ui.Alpha() * (enabled ? 1.0f : 0.45f));
         if (enabled && ui.Focused(id)) ui.FocusRing(x, cy - h / 2, x + w, cy + h / 2, h / 2, p.focus_fill, ui.theme.m.ring);
         else ui.RectFill(x, cy - h / 2, x + w, cy + h / 2, p.surface_alt, h / 2);
-        if (art.Set()) ui.DrawArt(art, x + 12, cy - 32, 64);
-        else ui.Disc(x + 12 + 32, cy, 32, disc);
+        if (art.Set()) ui.DrawArt(art, x + hm.chip_pad, cy - disc_r, hm.chip_disc);
+        else ui.Disc(x + hm.chip_pad + disc_r, cy, disc_r, disc);
         if (art.Set()) {
-        } else if (solid) ui.IconFill(icon, x + 12 + 12, cy - 20, 40, 0xFFFFFFFF, disc);
-        else if (!icon.empty()) ui.Icon(icon, x + 12 + 12, cy - 20, 40, 0xFFFFFFFF, 2.0f);
-        ui.TextFit(Weight::SemiBold, em, x + 12 + 64 + 18, cy - em * kit::kLine / 2, p.text, text, tw);
-        float bx = x + 12 + 64 + 18 + tw + 14;
+        } else if (solid) ui.IconFill(icon, icon_x, icon_y, hm.chip_icon, 0xFFFFFFFF, disc);
+        else if (!icon.empty()) ui.Icon(icon, icon_x, icon_y, hm.chip_icon, 0xFFFFFFFF, 2.0f);
+        ui.TextFit(Weight::SemiBold, em, x + text_dx, cy - em * kit::kLine / 2, p.text, text, tw);
+        float bx = x + text_dx + tw + hm.badge_pad;
         if (!badge.empty()) {
-            ui.RectFill(bx, cy - 18, bx + bw - 14, cy + 18, p.accent, 18);
-            ui.Text(Weight::Bold, 22, bx + 14, cy - 22 * kit::kLine / 2, p.on_accent, badge);
+            ui.RectFill(bx, cy - hm.badge / 2, bx + bw - hm.badge_pad, cy + hm.badge / 2, p.accent, hm.badge / 2);
+            ui.Text(Weight::Bold, hm.badge_text, bx + hm.badge_pad, cy - hm.badge_text * kit::kLine / 2, p.on_accent, badge);
         } else if (dot) {
-            ui.Disc(bx + 8, cy, 8, p.accent);
+            ui.Disc(bx + hm.dot, cy, hm.dot, p.accent);
         }
         ui.SetAlpha(keep);
         const kit::Reply reply = ui.Stop(id, kit::Rect{x, cy - h / 2, x + w, cy + h / 2}, enabled ? 0u : kit::kStopInert);
-        x += w + 18;
+        x += w + hm.chip_gap;
         return reply.activated && enabled;
     };
     const char *name = launcher_player_name();
@@ -140,15 +143,15 @@ void TopBar(kit::Ui &ui, const ShellCtx &ctx, const char *update_tag) {
     if (chip("home.profile", "fill.user", true, kit::DiscColour(player.c_str()), player, "", false, true, face)) ctx.open(ctx.self, "profiles");
     if (update_tag && *update_tag) {
         const std::string text = Fmt(menu_text(UI_LAUNCH_UPDATE_TITLE), update_tag);
-        const float em = ui.theme.type.body, tw = std::min(520.0f, ui.TextWidth(Weight::SemiBold, em, text));
-        const float w = 24 + 40 + 14 + tw + 28;
+        const float em = ui.theme.type.body, tw = std::min(hm.update_text, ui.TextWidth(Weight::SemiBold, em, text));
+        const float text_at = hm.update_pad + hm.chip_icon + hm.badge_pad, w = text_at + tw + hm.chip_end;
         const kit::Gradient g = kit::TileGradient("#6");
         ui.RectGradient(x, cy - h / 2, x + w, cy + h / 2, g.from, g.to, h / 2);
         if (ui.Focused("home.update_badge")) ui.FocusRing(x, cy - h / 2, x + w, cy + h / 2, h / 2, 0, ui.theme.m.ring);
-        ui.Icon("download", x + 24, cy - 20, 40, 0xFFFFFFFF, 2.4f);
-        ui.TextFit(Weight::SemiBold, em, x + 24 + 40 + 14, cy - em * kit::kLine / 2, 0xFFFFFFFF, text, tw);
+        ui.Icon("download", x + hm.update_pad, icon_y, hm.chip_icon, 0xFFFFFFFF, 2.4f);
+        ui.TextFit(Weight::SemiBold, em, x + text_at, cy - em * kit::kLine / 2, 0xFFFFFFFF, text, tw);
         if (ui.Stop("home.update_badge", kit::Rect{x, cy - h / 2, x + w, cy + h / 2}).activated) ctx.open(ctx.self, "update");
-        x += w + 18;
+        x += w + hm.chip_gap;
     }
     std::vector<UiReg> chips = HomeItems(MKW_UI_HOME_CARD); // a card is a chip too: the home's tiles are the runtime's three
     for (const UiReg &item : HomeItems(MKW_UI_HOME_SIDEBAR)) chips.push_back(item);
@@ -308,14 +311,17 @@ void pages::home(kit::Ui &ui, const ShellCtx &ctx, PageRect r) {
     const float bottom = r.y + r.h, spare = std::max(0.0f, bottom - tiles_bottom - 50 - dock_h);
     const float status_cy = tiles_bottom + spare * 0.5f / 3.3f + 25, dock_y = status_cy + 25 + spare * 0.65f / 3.3f;
     {
-        const float em = 27, max_text = std::min(1400.0f, ui.W() - 2 * m.margin - 120);
+        const kit::HomeMetrics &hm = ui.theme.home;
+        const float em = hm.status_text, max_text = std::min(hm.status_text_max, ui.W() - 2 * m.margin - 120);
         const float tw = std::min(max_text, ui.TextWidth(Weight::SemiBold, em, status));
-        const float w = 18 + 30 + 14 + tw + (problem ? 8 + 26 : 0) + 18, x0 = (ui.W() - w) / 2, h = 62;
+        const float text_at = hm.status_pad + hm.status_mark + 14, chevron = hm.status_chevron;
+        const float w = text_at + tw + (problem ? 8 + chevron : 0) + hm.status_pad, x0 = (ui.W() - w) / 2, h = hm.status;
+        const float mark_x = x0 + hm.status_pad + hm.status_mark / 2;
         if (ui.Focused("home.status")) ui.FocusRing(x0, status_cy - h / 2, x0 + w, status_cy + h / 2, m.radius_control, p.focus_fill, m.ring);
-        if (tone) ui.Disc(x0 + 18 + 15, status_cy + 1, 8, tone);
-        else ui.Spinner(x0 + 18 + 15, status_cy, 30);
-        ui.TextFit(Weight::SemiBold, em, x0 + 18 + 30 + 14, status_cy - em * kit::kLine / 2, text_colour, status, tw);
-        if (problem) ui.Icon("chevronRight", x0 + w - 18 - 26, status_cy - 12, 26, p.text_muted, 2.4f);
+        if (tone) ui.Disc(mark_x, status_cy + 1, hm.dot, tone);
+        else ui.Spinner(mark_x, status_cy, hm.status_mark);
+        ui.TextFit(Weight::SemiBold, em, x0 + text_at, status_cy - em * kit::kLine / 2, text_colour, status, tw);
+        if (problem) ui.Icon("chevronRight", x0 + w - hm.status_pad - chevron, status_cy - 12, chevron, p.text_muted, 2.4f);
         if (ui.Stop("home.status", kit::Rect{x0, status_cy - h / 2, x0 + w, status_cy + h / 2}).activated) ctx.open(ctx.self, status_page);
     }
 

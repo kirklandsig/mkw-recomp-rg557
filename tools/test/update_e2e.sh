@@ -7,6 +7,7 @@
 # Output: scratchpad/upd/e2e-LABEL/ (xdg/mkw-recomp the game folder, launcher.log the program's output); at the end
 # the lines of the update and the setup-state's port.
 # Usage: tools/test/update_e2e.sh FOLDER LABEL [SECONDS]   e.g. scratchpad/upd/run-0.1.13-dacd hd 1200
+#        OLD=build/release/mkw-recomp-0.1.28-x86_64.AppImage OLD_VERSION=0.1.28: that package is the one installed, as for its players
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 folder=$(readlink -f "${1:?usage: update_e2e.sh FOLDER LABEL [SECONDS]}")
@@ -14,7 +15,7 @@ label=${2:?usage: update_e2e.sh FOLDER LABEL [SECONDS]}
 limit=${3:-1200}
 pkg=$root/build/release/mkw-recomp-$label-x86_64.AppImage
 out=$root/scratchpad/upd/e2e-$label
-port=8765
+port=${PORT:-8767}
 [ -f "$folder/setup-state.json" ] || { echo "$folder: no setup there" >&2; exit 1; }
 [ -x "$pkg" ] || { echo "$pkg: no package (tools/build/pack.sh $label)" >&2; exit 1; }
 
@@ -25,19 +26,21 @@ ver=$(strings "$pkg" | grep -m1 -oE '^0\.[0-9]+\.[0-9]+(-[0-9]+-g[0-9a-f]+)?(-di
 rm -rf "$out"
 mkdir -p "$out/xdg"
 cp -a --reflink=auto "$folder" "$out/xdg/mkw-recomp"
-cp --reflink=auto "$pkg" "$out/mkw-recomp.AppImage"
+cp --reflink=auto "${OLD:-$pkg}" "$out/mkw-recomp.AppImage"
 # the folder counts as set up by this version: the start offers the update instead of setting up again
-sed -i -E "s/\"port\": \"[^\"]*\"/\"port\": \"$ver\"/" "$out/xdg/mkw-recomp/setup-state.json"
+was=${OLD_VERSION:-$ver}
+sed -i -E "s/\"port\": \"[^\"]*\"/\"port\": \"$was\"/" "$out/xdg/mkw-recomp/setup-state.json"
 grep -q '"port"' "$out/xdg/mkw-recomp/setup-state.json" ||
-    sed -i -E "0,/^\{/s//{\n \"port\": \"$ver\",/" "$out/xdg/mkw-recomp/setup-state.json"
+    sed -i -E "0,/^\{/s//{\n \"port\": \"$was\",/" "$out/xdg/mkw-recomp/setup-state.json"
 
 uv run "$root/tools/test/fake_release.py" "$pkg" --tag "v$ver" --port $port > "$out/server.log" 2>&1 &
 server=$!
 trap 'kill $server 2>/dev/null || true' EXIT
-curl -sf --retry 10 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$port/releases/latest" > /dev/null
+curl -sf --retry 10 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$port/releases/latest" > "$out/release.json"
+grep -qF "\"v$ver\"" "$out/release.json" || { echo "another server answers on $port: PORT=<another>" >&2; exit 1; }
 
-echo "update_e2e: $label as $ver offered over itself (as 0.1.12), folder $out/xdg/mkw-recomp"
-# MKW_UPDATE_AS makes the package older than the offer: 0.1.12, since update.py compares major.minor.patch only and
+echo "update_e2e: $label as $ver offered over $was (as 0.1.12), folder $out/xdg/mkw-recomp"
+# MKW_UPDATE_AS makes the package older than the offer: 0.1.12, since recomp-update compares major.minor.patch only and
 # reads $ver (0.1.13-N-g...) as 0.1.13 (18/11/2026: "as 0.1.13" got "update: latest"); the relaunch execs the new
 # AppImage, which inherits the environment: the second start's update check finds itself as latest only without
 # MKW_UPDATE_AS, so MKW_LAUNCHER_EXIT_AFTER_SETUP quits once its swap setup ends

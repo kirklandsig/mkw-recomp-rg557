@@ -3,10 +3,15 @@
 Why: every run was read with the same dozen greps (frame lines, FATAL, first calls, mem: vram, image creation
 failed...), 767 of them over the sessions to 01/11/2026. This prints those answers in ~15 lines.
 
+--around PHASE lists the frames of NAME.frames.tsv near the moment the run entered a phase (its last `seq: enter PHASE`), those
+over --over ms, each column by name: 30 awk commands with the column numbers typed by hand did that on 25/12/2026.
+
 Usage: uv run tools/run/summary.py build/run/NAME.log [...]
+       uv run tools/run/summary.py build/run/NAME.log --around IntoRace2 [--over 50] [--frames 300]
 Host addresses of a FATAL: tools/run/sym.sh < build/run/NAME.log.
 """
 
+import argparse
 import re
 import statistics
 import sys
@@ -124,11 +129,36 @@ def summary(path: Path) -> list[str]:
     return out
 
 
+def around(path: Path, phase: str, over: float, near: int) -> list[str]:
+    """The frames over `over` ms within `near` frames of the phase's last entry, their times in ms by column name."""
+    entries = re.findall(rf"seq: enter {re.escape(phase)} frame (\d+)", path.read_text(encoding="utf-8", errors="replace"))
+    table = path.with_name(path.stem + ".frames.tsv")
+    if not entries or not table.is_file():
+        return [f"{path.name}: " + (f"no {table.name}" if entries else f"never entered {phase}")]
+    start, rows = int(entries[-1]), table.read_text(encoding="utf-8").splitlines()
+    names = rows[0].split("\t")
+    times = [n for n in names if n.endswith("_us")]
+    out, long = [], 0.0
+    for row in rows[1:]:
+        cells = dict(zip(names, row.split("\t")))
+        if len(row.split("\t")) < len(names) or abs(int(cells["frame"]) - start) > near:
+            continue   # a run cut mid-line has a short last row
+        if (ms := float(cells["interval_us"]) / 1e3) >= over:
+            long += ms
+            parts = "  ".join(f"{n[:-3]} {float(cells[n]) / 1e3:.0f}" for n in times if n != "interval_us")
+            out.append(f"  frame {cells['frame']} ({int(cells['frame']) - start:+d}): {ms:.0f} ms  {parts}")
+    return [f"{path.name}: {phase} at frame {start}; {len(out)} frames of {over:g} ms or more within {near}, {long:.0f} ms in all", *out]
+
+
 def main() -> None:
-    if len(sys.argv) < 2:
-        sys.exit(__doc__)
-    for p in sys.argv[1:]:
-        print("\n".join(summary(Path(p))))
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("logs", nargs="+", type=Path)
+    ap.add_argument("--around", metavar="PHASE")
+    ap.add_argument("--over", type=float, default=100.0, help="ms (default 100)")
+    ap.add_argument("--frames", type=int, default=300, help="how far from the phase (default 300)")
+    a = ap.parse_args()
+    for p in a.logs:
+        print("\n".join(around(p, a.around, a.over, a.frames) if a.around else summary(p)))
 
 
 if __name__ == "__main__":

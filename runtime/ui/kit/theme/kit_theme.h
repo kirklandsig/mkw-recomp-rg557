@@ -33,6 +33,22 @@ struct Palette {
     uint32_t outline; // control outlines (2.5 units)
 };
 
+// Home's own sizes: the top bar's chips (player, update, mods) and the status line under the tiles. Icons sit centred in
+// their disc.
+struct HomeMetrics {
+    float chip = 88, chip_pad = 12, chip_disc = 64, chip_icon = 40, chip_gap = 18, chip_end = 28;
+    float chip_text = 420, update_text = 520, update_pad = 24; // widest texts; the update chip has an icon and no disc
+    float badge = 36, badge_text = 22, badge_pad = 14, dot = 8;
+    float status = 62, status_text = 27, status_text_max = 1400, status_pad = 18, status_mark = 30, status_chevron = 26;
+};
+
+// The face buttons' letters, in the order a pad gives them, on a dark disc and on a light one: the consoles' own colours,
+// the same in every palette.
+inline constexpr struct PadColours {
+    uint32_t xbox[2][4] = {{0xFF7DDB5B, 0xFFFF6A5E, 0xFF5CABFF, 0xFFFFCB3D}, {0xFF1B7A2A, 0xFFC4261C, 0xFF1A5DC2, 0xFF8F5C00}};
+    uint32_t ps[2][4] = {{0xFF8FB8FF, 0xFFFF6A5E, 0xFFFF8FE8, 0xFF52DDAE}, {0xFF2F55B8, 0xFFC4261C, 0xFFB02E97, 0xFF0A7A60}};
+} kPadColours;
+
 // Sizes in stage units.
 struct Metrics {
     float stage_height = 1080, min_stage_width = 1600; // a narrower window scales by its width instead
@@ -82,6 +98,7 @@ struct Theme {
     Contrast contrast = Contrast::Normal;
     Palette pal{};
     Metrics m;
+    HomeMetrics home;
     TypeScale type;
     Motion motion;
 

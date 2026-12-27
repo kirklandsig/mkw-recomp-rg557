@@ -845,6 +845,20 @@ void plat_store_fence_all(void) {}
 
 int plat_shadow_stack(unsigned *flags) { (void)flags; return -1; }
 
+#ifndef __ANDROID__
+// This program's own path, to run it again: through /proc/self/exe the new process is named "exe", and what looks for a
+// running game by its name (mkw: tools/run, a system monitor) does not see one that a start screen started. The link
+// itself when the file at that path is no longer this one (an update replaced it).
+static const char *self_path(char *path, size_t cap) {
+    static const char link[] = "/proc/self/exe";
+    struct stat now, there;
+    ssize_t n = readlink(link, path, cap - 1);
+    if (n <= 0) return link;
+    path[n] = 0;
+    return !stat(link, &now) && !stat(path, &there) && now.st_dev == there.st_dev && now.st_ino == there.st_ino ? path : link;
+}
+#endif
+
 int plat_start_again(void) {
     static char args[16384];
     char *argv[256];
@@ -858,7 +872,8 @@ int plat_start_again(void) {
     fflush(stdout);
     fflush(stderr);
 #ifndef __ANDROID__   // an app's process is app_process64: it cannot become itself again
-    execv("/proc/self/exe", argv);
+    char path[4096];
+    execv(self_path(path, sizeof path), argv);
 #endif
     fprintf(stderr, "re-running the process failed (%s)\n", strerror(errno));
     return -1;

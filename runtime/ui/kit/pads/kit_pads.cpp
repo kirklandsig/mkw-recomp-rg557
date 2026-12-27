@@ -528,10 +528,8 @@ bool Light(ImU32 c) { // of a disc: its coloured letters are then the dark ones
 uint32_t FaceColour(PadFamily f, Glyph g, bool on_light) {
     const int i = g == Glyph::South ? 0 : g == Glyph::East ? 1 : g == Glyph::West ? 2 : g == Glyph::North ? 3 : -1;
     if (i < 0) return 0;
-    static const uint32_t xbox[2][4] = {{0xFF7DDB5B, 0xFFFF6A5E, 0xFF5CABFF, 0xFFFFCB3D}, {0xFF1B7A2A, 0xFFC4261C, 0xFF1A5DC2, 0xFF8F5C00}};
-    static const uint32_t ps[2][4] = {{0xFF8FB8FF, 0xFFFF6A5E, 0xFFFF8FE8, 0xFF52DDAE}, {0xFF2F55B8, 0xFFC4261C, 0xFFB02E97, 0xFF0A7A60}};
-    if (f == PadFamily::Xbox || f == PadFamily::Xbox360) return xbox[on_light][i];
-    if (IsPlayStation(f)) return ps[on_light][i];
+    if (f == PadFamily::Xbox || f == PadFamily::Xbox360) return kPadColours.xbox[on_light][i];
+    if (IsPlayStation(f)) return kPadColours.ps[on_light][i];
     return 0;
 }
 

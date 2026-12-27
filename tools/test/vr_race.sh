@@ -49,4 +49,11 @@ status=0
 [ -n "${RACE_GP:-}" ] || export RACE_TT=1
 env "$@" RACE_SECS="${RACE_SECS:-40}" tools/run/race.sh "$name" || status=$?
 grep -E "\bvr:|fpcam: the headset|vk_stereo: (a scene|the HUD|the picture)|FATAL" "build/run/$name.log" | cut -c1-220 || true
+# How often the headset's picture was made again once in the race: each change between the flat screen and the immersive view
+# does it twice, and pictures taken now and then do not show it (vrfp180, 26/12/2026: 270 in 40 s; at most 24 since).
+again=$(awk '/race: in a race/ { on = 1 } on && /vr: the picture is/ { n++ } END { print n + 0 }' "build/run/$name.log")
+echo "the headset's picture made again in the race: $again times"
+if [ "$again" -gt "${VR_AGAIN_MAX:-60}" ]; then
+  echo "FAILED: the view jumps between the flat screen and the immersive one (over ${VR_AGAIN_MAX:-60})"; status=1
+fi
 exit $status

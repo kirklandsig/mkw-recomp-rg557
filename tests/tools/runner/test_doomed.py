@@ -76,3 +76,20 @@ def test_a_race_stops_and_says_so(
     assert time.monotonic() - t0 < 20
     assert "no memory" in json.loads(Run("u1").json.read_text())["useless"]
     assert "run: USELESS: u1" in capsys.readouterr().out
+
+
+def test_a_name_the_binary_does_not_read_is_refused(tmp_path: Path) -> None:
+    binary = tmp_path / "mkw"
+    binary.write_bytes(b"\0MKW_FPS\0GP_COURSE\0")
+    env = {"MKW_FPS": "60", "MKW_GP_COURSE": "x", "MKW_RUN_WHY": "y", "MKW_EMPTY": ""}
+    assert doomed.unread(env, binary) == []
+    (no,) = doomed.unread(env | {"MKW_GP_CURSE": "x"}, binary)
+    assert "MKW_GP_CURSE" in no and "MKW_GP_COURSE" not in no
+
+
+def test_a_capture_past_the_end_is_refused() -> None:
+    env = {"MKW_CAPTURE_AT": "2500"}
+    assert "past the end" in doomed.unreachable(env, 75)[0]
+    assert doomed.unreachable(env, 120) == []
+    assert doomed.unreachable(env | {"MKW_TURBO": "until"}, 75) == []
+    assert doomed.unreachable({}, 75) == []

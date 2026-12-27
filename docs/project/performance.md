@@ -52,6 +52,7 @@ Medians of the runs of each GPU, all versions together (the TSV has each run wit
 | GTX 1650 | 1 | 0.1.18 | 0.84x | 15 | 6 | 720p |
 | Intel Arc 140V GPU | 1 | 0.1.26 | 0.85x | 29 | 22 | 540p |
 | Intel Arc B390 | 1 | 0.1.13 | 0.81x | 24 | 19 | 1080p |
+| Intel Arc Graphics | 1 | 0.1.27 | 0.99x |  |  | 720p |
 | Quadro P1000 | 1 | 0.1.13 | 0.98x | 22 | 11 | 720p |
 | RTX 2060 | 1 | 0.1.13 | 0.58x | 36 | 19 | 1080p |
 | RTX 2070 | 1 | 0.1.19 | 0.97x | 30 | 26 | 1080p |

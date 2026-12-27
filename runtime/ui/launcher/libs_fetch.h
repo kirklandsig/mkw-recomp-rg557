@@ -1,5 +1,5 @@
 // The optional third-party libraries (DLSS, FSR 3.1, RenHDrum) downloaded when the settings pick them
-// (ui/launcher/libs_fetch.cpp): tools/prepare/libs.py in a child process, as launcher_update.cpp runs update.py.
+// (ui/launcher/libs_fetch.cpp): tools/prepare/libs.py in a child process, as launcher_update.cpp runs recomp-update.
 #pragma once
 
 #ifdef __cplusplus

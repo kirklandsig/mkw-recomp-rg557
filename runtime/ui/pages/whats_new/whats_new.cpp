@@ -1,5 +1,5 @@
 // pages::whats_new: the releases' notes. They come from the releases of env::repo() on GitHub, asked by the update's own
-// tool (tools/prepare/update.py releases, in the package's Python: the runtime has no HTTP) in a child process a thread
+// tool (setup/recomp-update notes: the runtime has no HTTP) in a child process a thread
 // of ours waits for, as launcher_lastrun.cpp runs lastrun.py; it writes them into <game>/release-notes.txt, which the
 // page reads at once the next time, offline too. They are asked again the first time the page opens in a run, and when
 // an update is offered that the file does not have yet. Before the first answer the page shows the CHANGELOG.md built
@@ -15,6 +15,7 @@
 #include "whats_new_view.h"
 #include "ui/launcher/launcher_proc.h"
 #include "ui/launcher/launcher_setup.h"
+#include "ui/launcher/launcher_update.h"
 
 extern "C" {
 #include "cfg.h"
@@ -31,7 +32,7 @@ WhatsNewView g_view;
 // the asking, shared with its thread
 SDL_Mutex *g_lock;
 SDL_Process *g_proc;
-bool g_running;   // update.py releases runs
+bool g_running;   // recomp-update notes runs
 bool g_fresh;     // it wrote the file: read it again
 
 // the page's, on the UI thread
@@ -73,10 +74,13 @@ void ask(const std::string &offered) {
     SDL_UnlockMutex(g_lock);
     if (busy) return;
     g_asked = true, g_asked_for = offered;
-    char python[1200], script[1200];
-    if (!setup_tool(env::exe_dir().c_str(), "prepare/update.py", python, script, sizeof python)) return;   // a source checkout
-    const std::string out = cache_path();
-    const char *args[] = {python, "-I", script, "releases", "--out", out.c_str(), nullptr};
+    char tool[1200];
+    if (!update_tool(env::exe_dir().c_str(), tool, sizeof tool)) return;   // a source checkout
+    update_env();
+    const char *game = cfg_game_dir();
+    const std::string out = cache_path(), repo = env::repo();
+    const std::string cache = std::string(game && *game ? game : env::exe_dir().c_str()) + "/cache";
+    const char *args[] = {tool, "notes", "--repo", repo.c_str(), "--out", out.c_str(), "--cache", cache.c_str(), nullptr};
     SDL_LockMutex(g_lock);
     g_proc = proc_spawn(args, true);
     g_running = g_proc != nullptr;

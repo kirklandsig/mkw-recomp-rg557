@@ -1,21 +1,23 @@
-// The start screen's update (launcher_update.h). The network side is tools/prepare/update.py in the package's Python
-// (urllib and OpenSSL; the runtime has no HTTP), run in a child process whose event lines a thread of ours reads, as
-// launcher_setup.cpp does for prepare.py. The swap is done here, once that Python has exited, because Windows cannot
-// rename a folder whose program is still running:
-//   Windows  each top entry of the new package (mkw.exe, its DLLs, setup/, licenses/) replaces the one next to the
-//            program, which is renamed to <name>.old first (a running exe and its loaded DLLs can be renamed, not
-//            removed); a failed rename puts back the ones already done.
-//   Linux    the new AppImage replaces $APPIMAGE (a rename in the same folder: the running one keeps its inode), and
-//            this process becomes it (execv): its AppRun copies the new mkw over this one, which a running mkw would
-//            refuse (text file busy).
+// The start screen's update (launcher_update.h). The work is done by setup/recomp-update, a program shared with other
+// recomps (github.com/adriadam10/recomp-update, MIT): it asks GitHub, downloads, checks, puts the new files in place and
+// takes them back out for Undo; a thread of ours reads its lines, as launcher_setup.cpp does prepare.py's.
+//   Windows  each top entry of the new package (mkw.exe, its DLLs, setup/, licenses/) takes the place of the one next to
+//            the program, which goes to update-previous/; if one cannot, all go back.
+//   Linux    the new AppImage replaces $APPIMAGE, kept as <AppImage>.previous, and this process becomes it (execv): its
+//            AppRun copies the new mkw over this one, which a running mkw would refuse (text file busy).
 // Before either swap (and before an Undo), every player's saves are zipped into <game>/backups/ (backup_saves).
-// The mark update-done next to the program tells the next start to remove the *.old files (update.py clean) and set
-// up again what changed. The offer itself follows hookshot's host/hos_update.c (GPL-3.0, idea only).
+// The mark update-done next to the program tells the next start to remove what is left and set up again what changed.
+// The offer itself follows hookshot's host/hos_update.c (GPL-3.0, idea only).
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <filesystem>
+#include <string>
+#include <thread>
+#include <vector>
+#else
 #include <unistd.h>
 #endif
 
@@ -34,10 +36,13 @@ extern const char rt_port_version[];
 static SDL_Mutex *g_lock;
 static UpdateState g_state;
 static SDL_Process *g_proc;
-static bool g_preparing;    // g_proc is the new package's prepare.py --next, not update.py
+static bool g_preparing;    // g_proc is the new package's prepare.py --next, not recomp-update
 static bool g_manual_check;
 static char g_dest[1200];   // where the download goes
 static char g_game[1200];   // the game folder the update is set up in, beside the version played
+static char g_cache[1220];  // its cache/, where recomp-update keeps until when GitHub wants no more questions
+
+static bool read_lines(const char *path, char *a, size_t acap, char *b, size_t bcap);
 
 static void set_state(void (*fn)(UpdateState &, const char *), const char *arg) {
     SDL_LockMutex(g_lock);
@@ -50,26 +55,65 @@ static void fail(UpdateState &s, const char *why) {
     snprintf(s.error, sizeof s.error, "%s", why);
 }
 
-// The package's Python and update.py; a source checkout has no update (it is updated with git).
-static bool find_tools(const char *exe_dir, char *python, char *script, size_t cap) {
+// The package's recomp-update; a source checkout has no update (it is updated with git).
+bool update_tool(const char *exe_dir, char *tool, size_t cap) {
 #ifdef _WIN32
-    snprintf(python, cap, "%s/setup/python/python.exe", exe_dir);
+    snprintf(tool, cap, "%s/setup/recomp-update.exe", exe_dir);
 #else
-    snprintf(python, cap, "%s/setup/python/bin/python3", exe_dir);
+    snprintf(tool, cap, "%s/setup/recomp-update", exe_dir);
 #endif
-    snprintf(script, cap, "%s/setup/src/tools/prepare/update.py", exe_dir);
-    return plat_file_exists(python) && plat_file_exists(script);
+    return plat_file_exists(tool);
+}
+
+static const char *update_repo(void) {
+    const char *repo = getenv("MKW_UPDATE_REPO");   // tests, forks
+    return repo && *repo ? repo : "adriadam10/mkw-recomp";
+}
+
+// What a test or the player set for the update, under the names recomp-update reads. The token stays out of MKW_*, which
+// the runner records in reports.
+void update_env(void) {
+    const char *const names[][2] = {{"MKW_UPDATE_API", "RECOMP_UPDATE_API"}, {"MKWRECOMP_GITHUB_TOKEN", "RECOMP_UPDATE_TOKEN"}};
+    for (const auto &n : names)
+        if (const char *v = getenv(n[0])) SDL_SetEnvironmentVariable(SDL_GetEnvironment(), n[1], v, true);
+}
+
+// What the update replaces: the program's folder, or the AppImage.
+static const char *replaced(const char *exe_dir) {
+#ifdef _WIN32
+    return exe_dir;
+#else
+    (void)exe_dir;
+    return getenv("APPIMAGE");
+#endif
+}
+
+// How the name of this package ends (tools/build/release.py). A -noavx2 package (it carries setup/cpu-level) updates to
+// the same kind: the normal one would not start on its CPU.
+static const char *package_end(const char *exe_dir) {
+    char p[1300], level[16];
+    snprintf(p, sizeof p, "%s/setup/cpu-level", exe_dir);
+    bool v2 = read_lines(p, level, sizeof level, nullptr, 0) && !strcmp(level, "v2");
+#ifdef _WIN32
+    return v2 ? "-windows-x64-noavx2.zip" : "-windows-x64.zip";
+#elif defined(__aarch64__)
+    (void)v2;
+    return "-aarch64.AppImage";
+#else
+    return v2 ? "-x86_64-noavx2.AppImage" : "-x86_64.AppImage";
+#endif
 }
 
 // Packaged and replaceable: on Linux only the AppImage (APPIMAGE, set by its runtime), whose folder takes the download.
+// dest is the folder recomp-update downloads to.
 static bool installable(const char *exe_dir, char *dest, size_t cap) {
-    char python[1200], script[1200];
-    if (!find_tools(exe_dir, python, script, sizeof python)) return false;
+    char tool[1200];
+    if (!update_tool(exe_dir, tool, sizeof tool)) return false;
 #ifdef _WIN32
     snprintf(dest, cap, "%s/update", exe_dir);
     return true;
 #else
-    const char *app = getenv("APPIMAGE");
+    const char *app = replaced(exe_dir);
     if (!app || !*app || strlen(app) >= cap) return false;
     snprintf(dest, cap, "%s", app);
     char *cut = strrchr(dest, '/');
@@ -98,7 +142,7 @@ static void on_prepare_line(UpdateState &s, char *line, char *arg) {
     }
 }
 
-// One event line of update.py or of the new package's prepare.py --next (their headers list them).
+// One event line of recomp-update (its --help lists them) or of the new package's prepare.py --next (its header does).
 static void on_line(char *line) {
     rt_log("update: %s", line);
     char *arg = strchr(line, ' ');
@@ -118,14 +162,12 @@ static void on_line(char *line) {
         snprintf(s.path, sizeof s.path, "%s", arg);
         s.phase = UPDATE_READY;
     } else if (!strcmp(line, "error") && arg && (s.phase != UPDATE_CHECKING || g_manual_check)) {
-        char *why = strchr(arg, ' ');
-        fail(s, why ? why + 1 : arg);
+        fail(s, arg);
     }
     SDL_UnlockMutex(g_lock);
 }
 
 static bool spawn(const char *const *args, bool preparing);
-static bool read_lines(const char *path, char *a, size_t acap, char *b, size_t bcap);
 static bool write_lines(const char *path, const char *a, const char *b);
 
 // The downloaded package's prepare.py --next: the update set up in setup-next/ beside the version played, at low
@@ -242,8 +284,8 @@ void update_check_start(const char *exe_dir, bool manual) {
         SDL_UnlockMutex(g_lock);
         return;
     }
-    char python[1200], script[1200];
-    if (!installable(exe_dir, g_dest, sizeof g_dest) || !find_tools(exe_dir, python, script, sizeof python)) {
+    char tool[1200];
+    if (!installable(exe_dir, g_dest, sizeof g_dest) || !update_tool(exe_dir, tool, sizeof tool)) {
         if (manual) {
             g_state = UpdateState{};
             fail(g_state, "this installation cannot check for updates");
@@ -252,12 +294,16 @@ void update_check_start(const char *exe_dir, bool manual) {
         return;
     }
     snprintf(g_game, sizeof g_game, "%s", cfg_game_dir() ? cfg_game_dir() : "");
+    snprintf(g_cache, sizeof g_cache, "%s/cache", g_game[0] ? g_game : exe_dir);
     g_manual_check = manual;
     g_state = UpdateState{};
     g_state.phase = UPDATE_CHECKING;
     g_state.step = -1;
     SDL_UnlockMutex(g_lock);
-    const char *args[] = {python, "-I", script, "check", "--version", rt_port_version, "--game", g_game, nullptr};
+    update_env();
+    const char *as = getenv("MKW_UPDATE_AS");   // a test: compare as that version
+    const char *args[] = {tool, "check", "--repo", update_repo(), "--package", package_end(exe_dir), "--version",
+                          as && *as ? as : rt_port_version, "--cache", g_cache, nullptr};
     if (!spawn(args, false)) {
         if (manual) set_state(fail, SDL_GetError());
         else g_state.phase = UPDATE_IDLE;
@@ -266,15 +312,20 @@ void update_check_start(const char *exe_dir, bool manual) {
 
 void update_fetch_start(const char *exe_dir) {
     UpdateState s = update_state();
-    char python[1200], script[1200];
+    char tool[1200];
     // offered, or a download that failed and is tried again (its release is still known)
     bool again = s.phase == UPDATE_FAILED && s.tag[0] && s.bytes > 0;
-    if ((s.phase != UPDATE_OFFER && !again) || g_proc || !find_tools(exe_dir, python, script, sizeof python)) return;
+    if ((s.phase != UPDATE_OFFER && !again) || g_proc || !update_tool(exe_dir, tool, sizeof tool)) return;
     SDL_LockMutex(g_lock);
     g_state.phase = UPDATE_FETCHING;
     g_state.done = 0, g_state.total = s.bytes;
     SDL_UnlockMutex(g_lock);
-    const char *args[] = {python, "-I", script, "fetch", "--tag", s.tag, "--dest", g_dest, "--game", g_game, nullptr};
+    const char *args[] = {tool, "fetch", "--repo", update_repo(), "--package", package_end(exe_dir), "--tag", s.tag,
+                          "--at", replaced(exe_dir), "--name", "mkw-recomp", "--cache", g_cache,
+#ifdef _WIN32
+                          "--has", "mkw.exe",
+#endif
+                          nullptr};
     if (!spawn(args, false)) set_state(fail, SDL_GetError());
 }
 
@@ -286,8 +337,6 @@ UpdateState update_state(void) {
     return s;
 }
 
-// The mark the next start reads (update_just_installed): the version now in place and the one it replaced, which that
-// start keeps for Undo (update.py clean --previous).
 // The small files of the update (its mark, a kept version's tag), through SDL: it takes the UTF-8 paths, which fopen
 // reads in the ANSI code page on Windows.
 static bool write_lines(const char *path, const char *a, const char *b) {
@@ -313,82 +362,30 @@ static bool read_lines(const char *path, char *a, size_t acap, char *b, size_t b
     return true;
 }
 
+// The mark the next start reads (update_just_installed): the version now in place and the one it replaced.
 static bool write_mark(const char *exe_dir, const char *tag, const char *replaced) {
     char p[1200];
     snprintf(p, sizeof p, "%s/update-done", exe_dir);
     return write_lines(p, tag, replaced);
 }
 
-#ifdef _WIN32
-struct Swap {
-    const char *exe_dir, *from;
-    char names[64][256];
-    int n, moved;
-    bool failed;
-};
-
-static SDL_EnumerationResult SDLCALL list_entry(void *ud, const char *, const char *name) {
-    Swap *w = (Swap *)ud;
-    if (!strcmp(name, "version")) return SDL_ENUM_CONTINUE;   // a kept version's tag (update.py clean), not a file of it
-    if (w->n == 64 || strlen(name) >= sizeof w->names[0]) return w->failed = true, SDL_ENUM_FAILURE;
-    snprintf(w->names[w->n++], sizeof w->names[0], "%s", name);
-    return SDL_ENUM_CONTINUE;
-}
-
-static void path_of(char *out, size_t cap, const char *dir, const char *name, const char *suffix) {
-    snprintf(out, cap, "%s/%s%s", dir, name, suffix);
-}
-
-// Entry i back: the new one to the package's folder, the old one to its name.
-static void undo(Swap &w, int i) {
-    char cur[1500], old[1500], back[1500];
-    path_of(cur, sizeof cur, w.exe_dir, w.names[i], "");
-    path_of(old, sizeof old, w.exe_dir, w.names[i], ".old");
-    path_of(back, sizeof back, w.from, w.names[i], "");
-    SDL_RenamePath(cur, back);
-    if (SDL_GetPathInfo(old, nullptr)) SDL_RenamePath(old, cur);
-}
-
-// The files of the folder from (a downloaded package, or a version kept for Undo) in place of the program's: each one
-// replaced is renamed to *.old (a running exe cannot be removed on Windows), and on a failure every file goes back.
-static bool swap_in(const char *exe_dir, const char *from, char *why, size_t cap) {
-    Swap w = {exe_dir, from, {}, 0, 0, false};
-    if (!SDL_EnumerateDirectory(from, list_entry, &w) || w.failed || !w.n) {
-        snprintf(why, cap, "%s cannot be read", from);
-        return false;
+// Runs recomp-update to its end: what it does to the files (install, undo) takes milliseconds. False: why says what failed.
+static bool run_update(const char *const *args, char *why, size_t cap) {
+    snprintf(why, cap, "the update stopped");
+    SDL_Process *p = proc_spawn(args, true);
+    if (!p) return snprintf(why, cap, "%s", SDL_GetError()), false;
+    size_t n = 0;
+    int code = -1;
+    char *said = (char *)proc_read(p, &n, &code);
+    if (said) {
+        said[strcspn(said, "\r\n")] = 0;
+        rt_log("update: %s", said);
+        if (!strncmp(said, "error ", 6)) snprintf(why, cap, "%s", said + 6);
+        SDL_free(said);
     }
-    char cur[1500], old[1500], src[1500];
-    for (; w.moved < w.n; w.moved++) {
-        const char *name = w.names[w.moved];
-        path_of(cur, sizeof cur, exe_dir, name, "");
-        path_of(old, sizeof old, exe_dir, name, ".old");
-        path_of(src, sizeof src, from, name, "");
-        if (SDL_GetPathInfo(old, nullptr)) {   // left by an update whose clean-up did not run
-            snprintf(why, cap, "remove %s first", old);
-            break;
-        }
-        if (SDL_GetPathInfo(cur, nullptr) && !SDL_RenamePath(cur, old)) {
-            snprintf(why, cap, "%s", SDL_GetError());
-            break;
-        }
-        if (!SDL_RenamePath(src, cur)) {
-            snprintf(why, cap, "%s", SDL_GetError());
-            if (SDL_GetPathInfo(old, nullptr)) SDL_RenamePath(old, cur);
-            break;
-        }
-    }
-    if (w.moved == w.n) return true;
-    while (w.moved-- > 0) undo(w, w.moved);
-    rt_log("update: install failed, the old files are back: %s", why);
-    return false;
+    SDL_DestroyProcess(p);
+    return code == 0;
 }
-#else
-// The AppImage the update replaced, kept beside it for Undo, and its version.
-static void kept_appimage(const char *app, char *path, char *tag_path, size_t cap) {
-    snprintf(path, cap, "%s.previous", app);
-    snprintf(tag_path, cap, "%s.previous.version", app);
-}
-#endif
 
 // Every player's saves zipped into <game>/backups/ (tools/prepare/saves.py, as the Tools page's Back up) before an
 // update or an Undo changes the program: a version that damages a save at its first start leaves this copy, with no
@@ -422,31 +419,17 @@ int update_apply(const char *exe_dir) {
     char mark[1300];
     ready_mark(mark, sizeof mark);
     SDL_RemovePath(mark);   // installed: no later start sets it up beside again
-#ifdef _WIN32
-    char why[1700];
-    if (!swap_in(exe_dir, s.path, why, sizeof why)) {
+    char tool[1200], why[1700];
+    const char *at = replaced(exe_dir);
+    if (!at || !update_tool(exe_dir, tool, sizeof tool)) {
+        set_state(fail, "not started from the package");
+        return 0;
+    }
+    const char *args[] = {tool, "install", "--at", at, "--name", "mkw-recomp", "--keep", rt_port_version, nullptr};
+    if (!run_update(args, why, sizeof why)) {
         set_state(fail, why);
         return 0;
     }
-#else
-    const char *app = getenv("APPIMAGE");
-    if (!app) {
-        set_state(fail, "not started from the AppImage");
-        return 0;
-    }
-    // the running AppImage is renamed to be kept for Undo (a rename, not a copy: instant, and Linux runs a renamed
-    // file on), then the new one takes its name; on a failure the old one gets it back
-    char kept[1200], kept_tag[1200];
-    kept_appimage(app, kept, kept_tag, sizeof kept);
-    bool keep = SDL_RenamePath(app, kept);
-    if (!SDL_RenamePath(s.path, app)) {
-        set_state(fail, SDL_GetError());
-        if (keep) SDL_RenamePath(kept, app);
-        return 0;
-    }
-    if (keep) write_lines(kept_tag, rt_port_version, "");
-    SDL_RemovePath(g_dest);
-#endif
     write_mark(exe_dir, s.tag, rt_port_version);
     rt_log("update: %s installed, starting it", s.tag);
     return 1;
@@ -455,14 +438,15 @@ int update_apply(const char *exe_dir) {
 int update_previous(const char *exe_dir, char *tag, unsigned cap) {
     if (updates_managed_externally()) return 0;
     char p[1200];
+    // read here, and not asked of recomp-update: the Tools page wants it every frame
 #ifdef _WIN32
     snprintf(p, sizeof p, "%s/update-previous/version", exe_dir);
 #else
-    const char *app = getenv("APPIMAGE");
+    const char *app = replaced(exe_dir);
     if (!app) return tag[0] = 0, 0;
-    char kept[1200];
-    kept_appimage(app, kept, p, sizeof p);
-    if (!plat_file_exists(kept)) return tag[0] = 0, 0;
+    snprintf(p, sizeof p, "%s.previous", app);
+    if (!plat_file_exists(p)) return tag[0] = 0, 0;
+    snprintf(p, sizeof p, "%s.previous.version", app);
 #endif
     read_lines(p, tag, cap, nullptr, 0);
     return tag[0] != 0;
@@ -472,38 +456,10 @@ int update_revert(const char *exe_dir, char *why, unsigned cap) {
     char tag[96];
     if (!update_previous(exe_dir, tag, sizeof tag)) return snprintf(why, cap, "no version kept"), 0;
     backup_saves(exe_dir, "before-undo-from");
-#ifdef _WIN32
-    char from[1200];
-    snprintf(from, sizeof from, "%s/update-previous", exe_dir);
-    if (!swap_in(exe_dir, from, why, cap)) return 0;
-#else
-    // the two AppImages swap places: the kept one runs, this one is kept in its turn
-    const char *app = getenv("APPIMAGE");
-    char kept[1200], kept_tag[1200], next[1300];
-    kept_appimage(app, kept, kept_tag, sizeof kept);
-    snprintf(next, sizeof next, "%s.next", app);
-    if (plat_file_exists(next)) {
-        snprintf(why, cap, "recovery file %.300s already exists", next);
-        rt_log("update: Undo stopped because %s already exists", next);
-        return 0;
-    }
-    if (!SDL_RenamePath(app, next)) {
-        snprintf(why, cap, "%s", SDL_GetError());
-        return 0;
-    }
-    bool previous_installed = SDL_RenamePath(kept, app);
-    if (!previous_installed || !SDL_RenamePath(next, kept)) {
-        snprintf(why, cap, "%s", SDL_GetError());
-        // Put the previous version back first so that restoring the current one cannot overwrite it.
-        if ((previous_installed && !SDL_RenamePath(app, kept)) || !SDL_RenamePath(next, app)) {
-            rt_log("update: Undo failed (%s), rollback failed (%s); check %s, %s and %s",
-                   why, SDL_GetError(), app, kept, next);
-            snprintf(why, cap, "rollback failed; check the AppImage and its .previous and .next files");
-        }
-        return 0;
-    }
-    write_lines(kept_tag, rt_port_version, "");
-#endif
+    char tool[1200];
+    if (!update_tool(exe_dir, tool, sizeof tool)) return snprintf(why, cap, "no recomp-update in this package"), 0;
+    const char *args[] = {tool, "undo", "--at", replaced(exe_dir), "--name", "mkw-recomp", "--version", rt_port_version, nullptr};
+    if (!run_update(args, why, cap)) return 0;
     write_mark(exe_dir, tag, rt_port_version);   // as an update: the next start sets up again what differs
     rt_log("update: back to %s, starting it", tag);
     return 1;
@@ -527,17 +483,47 @@ void update_relaunch(const char *exe_dir) {
 #endif
 }
 
+#ifdef _WIN32
+// The files replaced by a version up to 0.1.28, which left each one beside the new as <name>.old: kept in update-previous/
+// for Undo, where recomp-update puts them itself. That version may still be closing (Windows refuses to move a running
+// exe): each one is tried again for 20 s, on a thread of its own.
+static void keep_old_files(const char *exe_dir, const char *version) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::u8path(exe_dir), keep = dir / "update-previous";
+    std::vector<fs::path> olds;
+    std::error_code ec;
+    for (const auto &e : fs::directory_iterator(dir, ec))
+        if (e.path().extension() == ".old") olds.push_back(e.path());
+    if (olds.empty()) return;
+    std::thread([keep, olds, tag = std::string(version)] {
+        std::error_code err;
+        fs::remove_all(keep, err);   // what Windows still holds of it stays, and the folder with it
+        fs::create_directories(keep, err);
+        for (const fs::path &p : olds)
+            for (int i = 0; i < 20; i++) {
+                fs::rename(p, keep / p.stem(), err);
+                if (!err) break;
+                SDL_Delay(1000);
+            }
+        write_lines((keep / "version").u8string().c_str(), tag.c_str(), "");
+    }).detach();
+}
+#endif
+
 int update_just_installed(const char *exe_dir, char *tag, unsigned cap) {
     if (updates_managed_externally()) return 0;
     char p[1200];
     snprintf(p, sizeof p, "%s/update-done", exe_dir);
-    char replaced[96];   // the version the update replaced: its *.old files are kept for Undo
-    if (!read_lines(p, tag, cap, replaced, sizeof replaced)) return 0;
+    char before[96];   // the version it replaced
+    if (!read_lines(p, tag, cap, before, sizeof before)) return 0;
     SDL_RemovePath(p);
-    char python[1200], script[1200];
-    if (find_tools(exe_dir, python, script, sizeof python)) {   // the *.old files: nobody waits for it
-        const char *args[] = {python, "-I",   script, "clean", "--game", exe_dir, replaced[0] ? "--previous" : nullptr,
-                              replaced, nullptr};
+#ifdef _WIN32
+    keep_old_files(exe_dir, before);
+#endif
+    char tool[1200];
+    const char *at = replaced(exe_dir);
+    if (at && update_tool(exe_dir, tool, sizeof tool)) {   // what the update left: nobody waits for it
+        const char *args[] = {tool, "clean", "--at", at, "--name", "mkw-recomp", nullptr};
         SDL_Process *c = proc_spawn(args, false);
         if (c) SDL_DestroyProcess(c);
     }

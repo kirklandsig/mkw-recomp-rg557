@@ -96,8 +96,10 @@ def common_env(env: dict[str, str], run: Run) -> None:
     # MKW_RESOLUTION (romfs_res.c); 03/12/2026, g190b: 1.9.0 stopped on build/romfs-res's Product_100 archive.
     other = env.get("MKW_RUN_BIN") or env.get("LIVE_BIN")
     own = not other or Path(other).resolve() == (ROOT / "build/mkw").resolve()
-    default(env, "MKW_ROMFS_PATCHES", "build/romfs-res" if own else "0", if_empty=False)
     default(env, "MKW_RESOLUTION", "720")
+    # It holds 720 lines whatever is asked: with other lines, the setting's or a headset's, the 3D scene stayed at 720.
+    at_720 = env["MKW_RESOLUTION"] == "720" and env.get("MKW_VR_RESOLUTION") != "headset"
+    default(env, "MKW_ROMFS_PATCHES", "build/romfs-res" if own and at_720 else "0", if_empty=False)
     default(env, "MKW_SPARSE_MIB", "768")
     # 4096 MiB: with 3072 both heaps fill and the race's 1280x720 targets are not created (sp-v0, 01/11/2026).
     default(env, "MKW_GPU_MEM_LIMIT", "4096")
@@ -193,9 +195,9 @@ def refusals(run: Run, binary: Path, env: dict[str, str], measure: bool = False)
                          env={**os.environ, "LD_LIBRARY_PATH": env.get("LD_LIBRARY_PATH", "")})
     if missing := [ln.split()[0] for ln in ldd.stdout.splitlines() if "not found" in ln]:
         out.append(f"{binary} lacks {', '.join(missing)}: a setup folder's mkw takes them from its package, "
-                   "LD_LIBRARY_PATH=<mount>/lib with the AppImage's --appimage-mount (as dev/tools/prep_check.py)")
+                   "LD_LIBRARY_PATH=<mount>/lib with the AppImage's --appimage-mount")
     if is_runtime(binary):
-        out += doomed.before(env, binary, ROOT)
+        out += doomed.before(env, binary, ROOT) + doomed.unread(env, binary)
     floor = int(env.get("MIN_AVAIL") or MIN_AVAIL)
     if floor < MIN_AVAIL:
         out.append(f"MIN_AVAIL={floor} refused: the floor is {MIN_AVAIL} MB; wait for memory instead (WAIT_MEM)")
@@ -345,7 +347,7 @@ def command(plan: Plan) -> list[str]:
 
 def race(plan: Plan) -> dict:
     run, say = plan.run, plan.say
-    no = refusals(run, plan.binary, plan.env, measure=True)
+    no = refusals(run, plan.binary, plan.env, measure=True) + doomed.unreachable(plan.env, plan.seconds)
     if no:
         run.dir.mkdir(parents=True, exist_ok=True)
         meta = {"name": run.name, "kind": plan.kind, "why": plan.env.get("MKW_RUN_WHY"), "refused": no}
@@ -431,7 +433,7 @@ def prune_flight(root: Path) -> None:
 
 def live(plan: Plan) -> dict:
     run, say = plan.run, plan.say
-    no = refusals(run, plan.binary, plan.env)
+    no = refusals(run, plan.binary, plan.env) + doomed.unreachable(plan.env, plan.seconds)
     if no:
         run.dir.mkdir(parents=True, exist_ok=True)
         for r in no:

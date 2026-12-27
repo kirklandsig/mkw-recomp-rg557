@@ -1456,6 +1456,16 @@ int vk_tmp_fg_hudless(uint64_t frame, VkTmpPic *out) {   // the present thread
     return 1;
 }
 
+// The last frames that drew a split-screen race, by frame number: written by the replay at each present, read by the
+// present thread, which may be some frames behind.
+static uint64_t split_frames[8];
+static void split_frame_note(uint64_t frame, int views) {
+    if (views > 1) __atomic_store_n(&split_frames[frame % 8], frame, __ATOMIC_RELEASE);
+}
+static int split_frame(uint64_t frame) {
+    return frame && __atomic_load_n(&split_frames[frame % 8], __ATOMIC_ACQUIRE) == frame;
+}
+
 // A game frame with the upscaler on and no picture without the HUD: no pass of it sampled the upscaler's picture, so
 // it is a menu or another full-screen 2D layer (the pause menu, the course vote after a race, the title's menus).
 // Frame generation would interpolate the menu itself: its buttons change colour and its cursor jumps between two game
@@ -1463,13 +1473,17 @@ int vk_tmp_fg_hudless(uint64_t frame, VkTmpPic *out) {   // the present thread
 // "Resume" button in red and white rectangles between two clean game frames; the player: "flash/flicker like crazy").
 // Only once a picture without the HUD has been made (HL.out): an upscaler that never ran (it failed every frame:
 // ui1, DLSS native at 3840x1820 HDR, bad00005) made none, and every frame would have counted as a menu.
+// Nor a split-screen race: it never has that picture (2 players: the game draws no upscale, split_target; 3-4: one per
+// view, or the game's own), so once the title's demo had made one, frame generation stayed paused in every 2-player race
+// (0.1.26, RX 7800 XT, FSR 4: game frames 479 to 47150). Its frames are made from the picture with the HUD, as with
+// the upscaler off. Told by the frame's own shadow-map runs: a frame that draws no race is still a menu.
 int vk_tmp_fg_ui_frame(uint64_t frame) {   // the present thread
     VkImage img;
     VkFormat fmt;
     uint32_t w, h;
     uint64_t f;
     if (vk_tmp_engine() == VK_TMP_OFF || !hl_wanted() || !hlp_read(&img, &fmt, &w, &h, &f)) return 0;
-    return img && f != frame;
+    return img && f != frame && !split_frame(frame);
 }
 
 static int retarget_wanted(uint32_t sw, uint32_t sh) {
@@ -1560,6 +1574,21 @@ static int perf_quality(uint32_t w, uint32_t ow) {   // NVSDK_NGX_PerfQuality_Va
 }
 
 static void feat_release(void *f) { N.release((NgxHandle *)f); }   // completion thread
+
+// The evaluations' parameters: one object for the run, as frame generation's G.p. NGX keeps each as hundreds of small
+// heap blocks, and one made and destroyed per evaluation left some 740 of about 50 bytes behind every time on a player's
+// PC (RTX 5090, driver 610.88): 74 million after 98,000 evaluations, and 60 fps down to 20-30 (#1324). Driver 621.47
+// frees them; there, with the destroy left out, the old code grew by the same 740 a frame and this one by none. Every
+// evaluation sets every value it hands over, so nothing of the last one is read. Replay thread only.
+static NgxParam *evalp;
+static NgxParam *eval_params(void) {
+    if (!evalp && !NGX_OK(N.alloc_params(&evalp))) evalp = NULL;
+    return evalp;
+}
+static void eval_params_release(void) {
+    if (evalp && N.destroy_params) N.destroy_params(evalp);
+    evalp = NULL;
+}
 
 // sw x sh: the game's screen target, which the setting's share is of; ow x oh: the upscaler's output, larger when
 // retargeted (retarget_wanted).
@@ -1840,8 +1869,8 @@ static int run_upscaler(VkExec *ex, const Img *color, const Img *out, unsigned v
         // the share of the game's screen when retargeted; without it, of the scene-shaped picture as before (#893:
         // above 16:9 the screen target is wider than that picture, and a share of it is untested there)
         if (dlss_feature(cb, w, h, big ? out->w : uw, big ? out->h : uh, uw, uh, hdr, view)) {
-            NgxParam *p = NULL;
-            if (NGX_OK(N.alloc_params(&p)) && p) {
+            NgxParam *p = eval_params();
+            if (p) {
                 NgxResourceVK rc = res_image(cview, color->image, color->format, w, h, VK_IMAGE_ASPECT_COLOR_BIT, 0);
                 NgxResourceVK ro = res_image(R.outimg.view, R.outimg.img, of, uw, uh, VK_IMAGE_ASPECT_COLOR_BIT, 1);
                 NgxResourceVK rz = res_image(zview, T.depth.image, T.depth.format, w, h, VK_IMAGE_ASPECT_DEPTH_BIT, 0);
@@ -1861,7 +1890,6 @@ static int run_upscaler(VkExec *ex, const Img *color, const Img *out, unsigned v
                 p_setf(p, "DLSS.Exposure.Scale", 1.0f);
                 p_setf(p, "FrameTimeDeltaInMsec", frame_ms);
                 NgxResult r = N.evaluate(cb, F.feat, p, NULL);
-                if (N.destroy_params) N.destroy_params(p);
                 ok = NGX_OK(r);
                 if (ok) F.last_frame = T.frame;
                 if (!ok && T.fails++ < 8)
@@ -2043,6 +2071,7 @@ void vk_tmp_one_eye(void) {
 
 void vk_tmp_present(uint64_t frame) {
     vk_vrs_present();
+    split_frame_note(frame, vk_exec_frame_views());
     if (wheel_feel_wanted()) wheel_feel_frame();   // the frame's scene cameras to the wheel's road feel
     read_cfg();
     if (!T.right || !T.done) (T.right ? &T.last : &T.last_other)->reset = 1;   // no upscale of the right eye's picture
@@ -2091,6 +2120,7 @@ void vk_tmp_shutdown(void) {
     vkDeviceWaitIdle(c->device);
     for (int i = 0; i < 2 * FEATS; i++)
         if (FC[i].feat && N.release) N.release(FC[i].feat), FC[i].feat = NULL;
+    eval_params_release();
     dlssg_release();
     vk_tmp_ffx_shutdown();
     vk_tmp_xess_shutdown();

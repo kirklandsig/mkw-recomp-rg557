@@ -82,7 +82,7 @@ def https_context() -> ssl.SSLContext:
     unreadable to this Python), explicitly: on Windows the default context reads the system store whatever the variable
     says, and a certificate in it Python cannot parse stops every download (issue #456). A stale SSL_CERT_FILE pointing
     to a missing file falls back to the system store and pip's bundled roots (issue #1301).
-    Standalone (imports nothing from tools/) and mirrors tools/prepare/update.py:ssl_context() — update both together."""
+    Standalone (imports nothing from tools/) and mirrors tools/prepare/certs.py:ssl_context() — update both together."""
     ca = os.environ.get("SSL_CERT_FILE")
     if ca and Path(ca).is_file():
         try:
@@ -105,7 +105,7 @@ def https_context() -> ssl.SSLContext:
     except OSError:
         return ssl.create_default_context(cafile=pem)
     # Windows keeps few roots and fetches the others when a chain needs them, which Python's ssl cannot ask for, so a
-    # store with roots can still miss the issuer (issue #853): pip's bundled roots go in too, as in update.py.
+    # store with roots can still miss the issuer (issue #853): pip's bundled roots go in too, as in certs.py.
     if pem:
         ctx.load_verify_locations(cafile=pem)
     return ctx

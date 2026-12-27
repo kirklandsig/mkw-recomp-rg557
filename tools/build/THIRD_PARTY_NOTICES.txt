@@ -32,3 +32,7 @@ SDL_GameControllerDB
   The community's gamepad mappings for SDL (sdl-gamecontrollerdb.txt, https://github.com/mdqinc/SDL_GameControllerDB
   at commit b16969c7388b62429cc7e6da7d1a4c93891d85e4). zlib license:
   https://github.com/mdqinc/SDL_GameControllerDB/blob/b16969c7388b62429cc7e6da7d1a4c93891d85e4/LICENSE
+
+recomp-update
+  The start screen's update (setup/recomp-update, https://github.com/adriadam10/recomp-update). MIT license. Its text and
+  those of the Rust libraries inside it: setup/recomp-update-licences.txt.

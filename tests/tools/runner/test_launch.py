@@ -81,6 +81,10 @@ def test_another_binary_writes_its_own_overlay() -> None:
     same = {"MKW_RUN_BIN": str(ROOT / "build/mkw")}
     launch.common_env(same, Run("t-same"))
     assert same["MKW_ROMFS_PATCHES"] == "build/romfs-res"
+    for asked in ({"MKW_RESOLUTION": "1080"}, {"MKW_VR_RESOLUTION": "headset"}):  # build/'s holds 720 lines (vrhead)
+        lines = dict(asked)
+        launch.common_env(lines, Run("t-lines"))
+        assert lines["MKW_ROMFS_PATCHES"] == "0"
 
 
 def test_ini_inherited(tmp_path: Path) -> None:
