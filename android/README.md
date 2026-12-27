@@ -11,19 +11,22 @@ a Grand Prix with 24 karts at 540 lines, handheld mode, capped at 30 fps:
 
 | | |
 |---|---|
-| One course | Shy Guy Bazaar: 29.6-30.0 fps over 90 s. Boo Cinema: 29.5 fps |
+| Each of the 30 courses, the first 45 s | 29.2 fps on average; 20 of them 29.1-30.0, the slowest three 27.1-28.1 (Rafting River, West City, Cave: the game's names). No crash; the worst stutter 572 ms |
 | A Grand Prix left running for 19 minutes | 28.2 fps on average, 22-30 by the minute; 115 of 32,807 frames took over 100 ms, the worst 434 ms |
 | Render resolution | 960x540, held (see below) |
-| Broken frames | 2 of 5,063, on those two courses |
+| Broken frames | 0 of 10,603, on all 30 |
 | Memory | ~12 GB with the swapped part, nearly all the device has |
 
 No other device was tried. The driver must be Vulkan 1.3; no mesh shaders, BC textures or sparse images are needed.
 
 ### Known problems
 
-- **Broken frames when the resolution moves**: the game lowers and raises its render resolution by the GPU time it is told, and
-  on this GPU each new size could bring frames that are white, black or in blocks (2-15 %). It is therefore held at one size
-  (`MKW_REPORT_GPU_END=0`); why the new sizes break is not known yet.
+- **The resolution is held**: the game lowers and raises it by the GPU time it is told, and then up to a tenth of the frames came
+  out white, black or in blocks (`MKW_REPORT_GPU_END=1`). One cause is fixed (small targets larger than their place in memory);
+  the other is probably `MKW_FENCE_EARLY`, which lets the game write what the GPU still reads.
+- **First times**: the very first start takes ~40 seconds to the game (a progress bar), a start after new shaders ~4 minutes once
+  many courses were played. The first visit to a course can stand still while it loads (one shader takes 23 s, once) and
+  stutters while its lightmaps are converted (kept, up to 4 GB).
 - **Busy areas**: one thread records the drawing, and there it takes 30-35 ms a frame of the 33 it has (20 elsewhere). Of the
   frames over 100 ms a quarter were loading textures.
 - **Memory**: nearly all of it is used. An earlier version was ended by Android after 19 minutes; this one was still running
@@ -31,9 +34,8 @@ No other device was tried. The driver must be Vulkan 1.3; no mesh shaders, BC te
 - Little free memory: a device with 8 GB will most likely not get through a race's load.
 - 30 very large compute programs are not built for this GPU (`MKW_GIANT_CS`); no race so far asked for one, and what they
   draw or compute would be missing.
-- The first race on a course stutters while its lightmaps are converted (kept afterwards, up to 4 GB).
 - Things appear at half the console's distance with the settings here (`MKW_DETAIL_DISTANCE=1`; the console's is 2).
-- Hardly tested or not at all: sound, saving, menus, most courses.
+- Hardly tested or not at all: sound, saving, Knockout Tour, battles, free roam, more than one player.
 
 ## What you need
 
@@ -54,8 +56,8 @@ android/scripts/package.sh              # build/android/mkw.apk: holds the game'
 android/scripts/install.sh GAME.nup     # the .nup only the first time
 ```
 
-The first four were run in this order from a fresh clone; `install.sh` has not been run from start to end in this form yet. If one
-stops, please report it with its last lines.
+All five were run in this order from a fresh clone, except that the game's `.nup` was on the device already. If one stops, please
+report it with its last lines.
 
 All of it lands in `build/android` (`MKW_WORK` for another place), which git ignores.
 
