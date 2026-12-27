@@ -12,6 +12,7 @@ a Grand Prix with 24 karts at 540 lines, handheld mode, capped at 30 fps:
 | | |
 |---|---|
 | Each of the 30 courses, the first 45 s | 29.2 fps on average; 20 of them 29.1-30.0, the slowest three 27.1-28.1 (Rafting River, West City, Cave: the game's names). No crash; the worst stutter 572 ms |
+| The ten slowest again, each from under 38 °C, 90 s or more | 29.1-29.8 fps, Crown City (`Central`) 28.4. The runs above came one after the other on the charger, at ~48 °C |
 | A Grand Prix left running for 19 minutes | 28.2 fps on average, 22-30 by the minute; 115 of 32,807 frames took over 100 ms, the worst 434 ms |
 | Render resolution | 960x540, held (see below) |
 | Broken frames | 0 of 10,603, on all 30 |
@@ -27,6 +28,8 @@ No other device was tried. The driver must be Vulkan 1.3; no mesh shaders, BC te
 - **First times**: the very first start takes ~40 seconds to the game (a progress bar), a start after new shaders ~4 minutes once
   many courses were played. The first visit to a course can stand still while it loads (one shader takes 23 s, once) and
   stutters while its lightmaps are converted (kept, up to 4 GB).
+- **Heat**: ~48 °C on the outside after a minute of racing on the charger, and Android slows the processor from 43 °C on. Longer
+  play costs 1-2 fps in busy areas. The fan's fixed setting (50 %) did not change it.
 - **Busy areas**: one thread records the drawing, and there it takes 30-35 ms a frame of the 33 it has (20 elsewhere). Of the
   frames over 100 ms a quarter were loading textures.
 - **Memory**: nearly all of it is used. An earlier version was ended by Android after 19 minutes; this one was still running
