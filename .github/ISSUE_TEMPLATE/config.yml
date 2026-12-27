@@ -1,8 +1,5 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
-  - name: Help wiki
-    url: https://github.com/adriadam10/mkw-recomp/wiki
-    about: Installation, settings, controls, known errors by their log line, and a FAQ
-  - name: Question
-    url: https://github.com/adriadam10/mkw-recomp/discussions/categories/q-a
-    about: Building, setting up and running
+  - name: The main project, for PC
+    url: https://github.com/adriadam10/mkw-recomp
+    about: Windows and Linux. Please do not report this Android port's problems there
