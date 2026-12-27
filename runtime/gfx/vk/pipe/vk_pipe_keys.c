@@ -385,18 +385,33 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
     return p;
 }
 
+// Takes a job no worker has yet out of the draw queue; 0: it is not there. Caller holds P.lock.
+static int job_unlink(Job *j) {
+    if (!j || j->worker >= 0 || j->low) return 0;
+    if (A.head == j) {
+        if (!(A.head = j->next)) A.tail = NULL;
+        return 1;
+    }
+    Job *q = A.head;
+    while (q && q->next != j) q = q->next;
+    if (!q) return 0;
+    if (!(q->next = j->next)) A.tail = q;
+    return 1;
+}
+
+// The job of a draw that waits goes to the head of the draw queue: without pipeline libraries (Mali) nothing else puts it
+// ahead, and on a course's first visit it stood behind ~50 draws that are skipped meanwhile, 7 to 10 s with the one worker
+// of a 12 GB device (DK Jungle on a Mali-G615, 27/12/2026). Caller holds P.lock.
+static void job_first(Job *j) {
+    if (!job_unlink(j)) return;
+    if (!(j->next = A.head)) A.tail = j;
+    A.head = j;
+}
+
 // A job still in the draw queue goes to the head of the low queue: its pipeline has (or is about to have) a fast-linked
 // one, so the optimised build waits behind other draws' misses. Caller holds P.lock.
 static void job_lower(Job *j) {
-    if (!j || j->worker >= 0 || j->low) return;
-    if (A.head == j) {
-        if (!(A.head = j->next)) A.tail = NULL;
-    } else {
-        Job *q = A.head;
-        while (q && q->next != j) q = q->next;
-        if (!q) return;
-        if (!(q->next = j->next)) A.tail = q;
-    }
+    if (!job_unlink(j)) return;
     j->low = 1, P.g.requeued++;
     j->prev = NULL, j->next = A.low;
     if (A.low) A.low->prev = j;
@@ -576,6 +591,7 @@ VkPipeline pipe_graphics(const VkPipeState *s, const VkPipeInfo **info, int asyn
     }
     if (p && p->building && !p->info.pipeline) {
         promote(p);
+        if (wait_ms) job_first(p->job);
         uint64_t p0 = wait_ms ? perf_begin() : 0;   // the wait counts as the render thread's pipeline time
         double now;
         while (p->building && !p->info.pipeline && wait_ms && (now = now_ms()) < end)
