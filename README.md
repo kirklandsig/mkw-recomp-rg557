@@ -4,7 +4,7 @@
 chip and Mali graphics. It is built on [mkw-recomp](https://github.com/adriadam10/mkw-recomp) and tuned for the **Anbernic RG557
 (Dimensity 8300, Mali-G615)**.
 
-> **Work in progress.** Races run close to 30 fps on the RG557 at 960x540, but over a whole Grand Prix the average is 28 with stutters where a new area loads, memory is tight, and sleep, sound and saving are barely tested. Read the [known problems](android/README.md#known-problems) first.
+> **Work in progress.** Races run close to 30 fps on the RG557 at 960x540, but over a whole Grand Prix the average is 28 with slow stretches in busy areas and stutters, memory is tight, and sleep, sound and saving are barely tested. Read the [known problems](android/README.md#known-problems) first.
 > There is no APK to download: it would contain the game. You build it from your own dump.
 
 **[Build it and try it](android/README.md)** · [Report a problem](https://github.com/kirklandsig/mkw-recomp-rg557/issues) ·

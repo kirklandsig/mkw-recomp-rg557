@@ -12,7 +12,7 @@ a Grand Prix with 24 karts at 540 lines, handheld mode, capped at 30 fps:
 | | |
 |---|---|
 | One course | Shy Guy Bazaar: 29.6-30.0 fps over 90 s. Boo Cinema: 29.5 fps |
-| A Grand Prix left running for 19 minutes | 28.2 fps on average, 22-30 by the minute; 115 of 32,807 frames took over 100 ms, the worst 434 ms. Most courses were seen for the first time in it (see below) |
+| A Grand Prix left running for 19 minutes | 28.2 fps on average, 22-30 by the minute; 115 of 32,807 frames took over 100 ms, the worst 434 ms |
 | Render resolution | 960x540, held (see below) |
 | Broken frames | 2 of 5,063, on those two courses |
 | Memory | ~12 GB with the swapped part, nearly all the device has |
@@ -24,8 +24,10 @@ No other device was tried. The driver must be Vulkan 1.3; no mesh shaders, BC te
 - **Broken frames when the resolution moves**: the game lowers and raises its render resolution by the GPU time it is told, and
   on this GPU each new size could bring frames that are white, black or in blocks (2-15 %). It is therefore held at one size
   (`MKW_REPORT_GPU_END=0`); why the new sizes break is not known yet.
-- **Memory**: nearly all of it is used, and the slowest minutes are those with the least left. An earlier version was ended by
-  Android after 19 minutes; this one was still running then, when the test was stopped.
+- **Busy areas**: one thread records the drawing, and there it takes 30-35 ms a frame of the 33 it has (20 elsewhere). Of the
+  frames over 100 ms a quarter were loading textures.
+- **Memory**: nearly all of it is used. An earlier version was ended by Android after 19 minutes; this one was still running
+  then, when the test was stopped.
 - **Sleep and leaving the app**: the race goes on without a picture, and the picture may not come back. Being worked on.
 - Little free memory: a device with 8 GB will most likely not get through a race's load.
 - 30 very large compute programs are not built for this GPU (`MKW_GIANT_CS`); no race so far asked for one, and what they
