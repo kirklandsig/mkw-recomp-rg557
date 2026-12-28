@@ -18,7 +18,7 @@ a Grand Prix with 24 karts at 540 lines, handheld mode, capped at 30 fps:
 | The ten slowest again, each from under 38 °C, 90 s or more | 29.1-29.8 fps, Crown City (`Central`) 28.4. The runs above came one after the other on the charger, at ~48 °C |
 | A Grand Prix left running for 19 minutes | 28.2 fps on average, 22-30 by the minute; 115 of 32,807 frames took over 100 ms, the worst 434 ms |
 | Render resolution | 960x540, held (see below) |
-| Broken frames | 0 of 10,603, on all 30 |
+| Broken frames | None found in 12,271 frames of races on five courses with the version of 28/12/2026, by looking for anything that changes for one frame only. Before it, up to three frames a minute came out with black blocks or without clouds. (This line said "0 of 10,603" until then: that check was too coarse to see them.) |
 | Memory | ~12 GB with the swapped part, nearly all the device has |
 
 No other device was tried. The driver must be Vulkan 1.3; no mesh shaders, BC textures or sparse images are needed.
@@ -27,7 +27,8 @@ No other device was tried. The driver must be Vulkan 1.3; no mesh shaders, BC te
 
 - **The resolution is held**: the game lowers and raises it by the GPU time it is told, and then up to a tenth of the frames came
   out white, black or in blocks (`MKW_REPORT_GPU_END=1`). One cause is fixed (small targets larger than their place in memory);
-  the other is probably `MKW_FENCE_EARLY`, which lets the game write what the GPU still reads.
+  the other is not found (45 s of a race on 28/12/2026: 44 bad frames with it, none held). `MKW_FENCE_EARLY`, which lets the
+  game write what the GPU still reads, is a suspect.
 - **First times**: the very first start takes ~40 seconds to the game (a progress bar), a start after new shaders ~4 minutes once
   many courses were played. The first visit to a course can stand still while it loads (one shader takes 23 s, once) and
   stutters while its lightmaps are converted (kept, up to 4 GB).

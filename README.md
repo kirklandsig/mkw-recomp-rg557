@@ -4,7 +4,7 @@
 chip and Mali graphics. It is built on [mkw-recomp](https://github.com/adriadam10/mkw-recomp) and tuned for the **Anbernic RG557
 (Dimensity 8300, Mali-G615)**.
 
-> **Work in progress.** All 30 courses run on the RG557 at 960x540, at 27-30 fps with 24 karts (29.2 on average; 28.4-29.8 for the ten slowest when the device is cool at the start) and correct pictures. Busy areas are slower and there are stutters, memory is tight, and sound and saving are barely tested. Read the [known problems](android/README.md#known-problems) first.
+> **Work in progress.** All 30 courses run on the RG557 at 960x540, at 27-30 fps with 24 karts (29.2 on average; 28.4-29.8 for the ten slowest when the device is cool at the start). The black blocks and missing clouds that flashed up for a frame are fixed since 28/12/2026. Busy areas are slower and there are stutters, memory is tight, and sound and saving are barely tested. Read the [known problems](android/README.md#known-problems) first.
 > There is no APK to download: it would contain the game. You build it from your own dump.
 >
 > **Unofficial fan project.** Not affiliated with, endorsed by or connected to Nintendo; *Mario Kart World* and *Nintendo Switch* are
