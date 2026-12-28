@@ -81,7 +81,7 @@ static int nvn_gpu_only(uint64_t a) { (void)a; return 0; }
 static uint64_t rt_ticks(void) { return 12345; }
 static void nvn_guest_written(uint64_t addr, uint64_t size) { (void)addr, (void)size; }
 static const char *cfg_get(const char *k) { (void)k; return NULL; }
-static int rt_knob(const char *k, const char *def) { (void)k; return atoi(def); }
+static int rt_knob(const char *k, const char *def) { return !strcmp(k, "IND_SNAP") || atoi(def); }   // MKW_IND_SNAP=1
 
 // the runtime around it: a log, the fatal error, the census hooks
 static void rt_log(const char *f, ...) { (void)f; }
@@ -409,7 +409,9 @@ def exe(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "memory.inc": srccut.between(
             SOURCE, "NVN_API(nvnCommandBufferAddCommandMemory)", "// NVNboolean nvnCommandBufferIsRecording"
         ),
-        "inline.inc": srccut.between(SOURCE, "static void inline_recording(", "// void nvnCommandBufferCopyBufferToBuffer"),
+        "inline.inc": srccut.between(
+            SOURCE, "static void inline_recording(", "// void nvnCommandBufferCopyBufferToBuffer"
+        ),
         "push.inc": srccut.between(SOURCE, "#define PUSH_STAGE_CS", "// ---------- submit"),
         "submit.inc": srccut.between(SOURCE, "static uint64_t def_reads", "void nvn_submit_prepare("),
     }

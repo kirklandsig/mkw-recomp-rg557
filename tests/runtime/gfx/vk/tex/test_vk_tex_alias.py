@@ -82,7 +82,7 @@ typedef struct {
     uint64_t addr;
     uint8_t mirrored, gpu_owned, drop;
 } VkTexImage;
-typedef struct { int vk, ideal; uint8_t depth, stencil, astc_bc7, astc_bw, expand_rgb; } TexVkFormat;
+typedef struct { int vk, ideal; uint8_t depth, stencil, astc_bc7, astc_bw, expand_rgb, bc, bc_bytes, bc_astc; } TexVkFormat;
 typedef struct Tex {
     VkTexImage pub;   // first, as in vk_tex_internal.h
     TexKey key;

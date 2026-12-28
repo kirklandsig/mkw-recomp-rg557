@@ -75,7 +75,8 @@ int main(int argc, char **argv) {
 @pytest.fixture(scope="module")
 def exe(tmp_path_factory: pytest.TempPathFactory) -> Path:
     names = ("int rt_ab(", "int rt_knob(", "static void cpu_placement(")
-    cuts = {"ab.inc": "".join(srccut.function(SOURCE, name) for name in names)}
+    cut = srccut.between(SOURCE, "static int ab_forced = -1;", "int rt_ab(")
+    cuts = {"ab.inc": cut + "".join(srccut.function(SOURCE, name) for name in names)}
     return srccut.build(tmp_path_factory.mktemp("perf"), HARNESS, cuts, flags=("-std=gnu11", "-Wall", "-Werror"))
 
 

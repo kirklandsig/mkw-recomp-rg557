@@ -78,7 +78,7 @@ typedef struct {
     uint64_t addr;
     uint8_t mirrored, gpu_owned, drop;
 } VkTexImage;
-typedef struct { uint8_t depth, stencil, expand_rgb, astc_bw, astc_bh, astc_srgb, astc_bc7; } TexVkFormat;
+typedef struct { uint8_t depth, stencil, expand_rgb, astc_bw, astc_bh, astc_srgb, astc_bc7, bc; } TexVkFormat;
 typedef struct Tex {
     VkTexImage pub;
     tex_t t;
@@ -156,6 +156,11 @@ static void vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer b, VkImage i, in
 }
 static void shrink_rgb(int f, const uint8_t *s, uint8_t *d, uint32_t w) { (void)f, (void)s, (void)d, (void)w; }
 static void expand_rgb(int f, const uint8_t *s, uint8_t *d, uint32_t w) { (void)f, (void)s, (void)d, (void)w; }
+static size_t vk_bc_size(const TexVkFormat *f, uint32_t w, uint32_t h) { (void)f; return (size_t)w * h * 4; }
+static void vk_bc_decode(const TexVkFormat *f, const uint8_t *s, uint32_t rb, uint32_t w, uint32_t h, uint8_t *d) {
+    (void)f, (void)s, (void)rb, (void)d;
+    printf("bc decoded %ux%u\n", w, h);
+}
 static int vk_astc_gpu(void) { return 0; }
 enum { PERF_ASTC };
 static uint64_t perf_begin(void) { return 0; }

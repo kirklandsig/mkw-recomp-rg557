@@ -256,6 +256,9 @@ IO = r"""
 #define nvn2_write_watch_kernel nvn2_ww_kernel   /* the cut declares it */
 static void nvn2_ww_kernel(uint64_t a, uint64_t n) { (void)a, (void)n; }
 #define thaw_range_locked(a, n, why) ((void)0)
+#define plat_ww_faults() 0   /* no write watch by faults */
+#define plat_ww_hold(on) ((void)0)
+#define plat_ww_dirty(a, n) ((void)0)
 static uint64_t mark_lo, mark_hi;
 static void mem_mark(uint64_t a, uint64_t n) { mark_lo = a, mark_hi = a + n; }
 #include "io.inc"
@@ -288,11 +291,15 @@ CHECK = r"""
 #define PAGE 0x1000ull
 #define RT_ADDRESS_LIMIT (64 * PAGE)
 #define MODE_CHECK 4
+#define MODE_FAULTS 5
 #define RT_KNOB_ON(m) ((m) == 1)
 #define TOP_N 12
 #define rt_log(...) ((void)0)
 #define plat_mutex_lock(m) ((void)0)
 #define plat_mutex_unlock(m) ((void)0)
+#define plat_ww_dirty(a, n) ((void)0)
+#define plat_ww_written(a, n, pages, max, reset) 0
+#define plat_store_fence_all() ((void)0)
 static uint8_t marks[64], written[64], touched[64];
 static uint8_t missed_pages[64], *missed_tab = missed_pages, seen_pages[64], *seen_tab = seen_pages;
 static uint32_t *mark_ms, *os_ms;
@@ -412,6 +419,9 @@ CONFIG = r"""
 #include <stdio.h>
 #include <string.h>
 #define MODE_CHECK 4
+#define MODE_FAULTS 5
+#define gn_wanted() 0   /* the lifted code runs */
+#define plat_ww_faults() 0
 #define MARKS_SIZE 1
 #define rt_log(...) ((void)0)
 #define plat_mem_alloc_lazy(n) NULL

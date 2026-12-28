@@ -19,6 +19,8 @@
 // What linux_mem.c takes from the rest of the runtime: one thread here, no fault handler of its own installed
 void plat_mutex_lock(PlatMutex *m) { (void)m; }
 void plat_mutex_unlock(PlatMutex *m) { (void)m; }
+void plat_mutex_lock_shared(PlatMutex *m) { (void)m; }
+void plat_mutex_unlock_shared(PlatMutex *m) { (void)m; }
 void alt_stack(void) {}
 
 static int failures;
@@ -37,7 +39,7 @@ static int writable(uint64_t a) {
 }
 
 #define PG 0x1000ull
-#define BASE 0x5000000000ull   // below 2^39, 64 KiB aligned
+#define BASE 0x3000000000ull   // below 2^38, 64 KiB aligned
 #define SIZE (64ull << 20)
 
 static void protections(uint64_t hp) {
@@ -140,9 +142,9 @@ int main(void) {
     CHECK(t && (t[0] = 7) && plat_mem_protect((uint64_t)(uintptr_t)t, 3 * hp + 100, PLAT_PROT_READ) &&
               plat_mem_readable((uint64_t)(uintptr_t)t, 3 * hp + 100) && t[0] == 7 && !writable((uint64_t)(uintptr_t)t),
           "memory of plat_mem_alloc sealed read-only is not exactly that");
-    // a table at a fixed address above the guest's window (the page marks, RT_MARKS_BASE 0x500000000000): every start
+    // a table at a fixed address above the guest's window (the page marks, RT_MARKS_BASE 0x4800000000): every start
     // of 06/12/2026 died on it, reserve refused all but ranges below the window
-    uint64_t hi = 0x500000000000ull, hn = 1ull << 27;
+    uint64_t hi = 0x4800000000ull, hn = 1ull << 27;
     CHECK(plat_mem_reserve(hi, hn, 0) && plat_mem_commit(hi, hn), "a range above the guest's window cannot be reserved");
     if (!failures) ((volatile uint8_t *)(uintptr_t)hi)[hn - 1] = 1;
     if (failures) return 1;

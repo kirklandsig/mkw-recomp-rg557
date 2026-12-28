@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
         }
         unsigned l = rnd(3), a = rnd(3);
         PhRange s = {rnd(200) ? (VkImage)(uintptr_t)(0x1000 + 0x40 * rnd(images)) : NULL, l, l + 1 + rnd(3), a, a + 1 + rnd(2), !rnd(50)};
-        int g = ph_sample(&s), e = plain(&s);
+        int g = ph_sample(&s, 0), e = plain(&s);
         hits += g;
         if (g != e || P->nr != nr || P->dirty != dirty || P->bound_r != bound_r || memcmp(P->r, r, sizeof *r * (size_t)nr))
             return printf("differs at %d\n", n), 1;
@@ -80,7 +80,9 @@ int main(int argc, char **argv) {
 def test_the_answers_and_lists_are_the_plain_scans(tmp_path: Path, images: int, want: str) -> None:
     cuts = {
         "state.inc": srccut.between(SOURCE, "#define PH_W 48", "_Thread_local uint32_t ph_gen"),
-        "sample.inc": srccut.function(SOURCE, "static int covers(") + srccut.function(SOURCE, "int ph_sample("),
+        "sample.inc": srccut.function(SOURCE, "static int covers(")
+        + srccut.function(SOURCE, "static int sample(")
+        + srccut.function(SOURCE, "int ph_sample("),
     }
     r = srccut.run(srccut.build(tmp_path, HARNESS, cuts), str(images))
     assert (r.returncode, r.stdout.strip()) == (0, want), r.stderr

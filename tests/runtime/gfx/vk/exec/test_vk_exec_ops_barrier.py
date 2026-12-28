@@ -22,12 +22,12 @@ HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 
-typedef struct { int in_pass, last_dispatch, recorded; uint16_t pend_clr_mask; } VkExec;
+typedef struct { int in_pass, last_dispatch, recorded; uint16_t pend_clr_mask; int owed; } VkExec;
 static int nobarrier, barriers;
 static int rt_knob(const char *name, const char *def) { (void)name, (void)def; return nobarrier; }
 #define RT_KNOB_ON(m) ((m) == 1)
 static void rt_log(const char *f, ...) { (void)f; }
-static void vk_exec_barrier(VkExec *ex) { ex->pend_clr_mask = 0, barriers++; }
+static void vk_exec_barrier_cs(VkExec *ex, int from_cs) { (void)from_cs, ex->pend_clr_mask = 0, barriers++; }
 #include "cut.c"
 int main(int argc, char **argv) {   // NOBARRIER IN_PASS LAST_DISPATCH RECORDED PENDING_CLEARS
     (void)argc;

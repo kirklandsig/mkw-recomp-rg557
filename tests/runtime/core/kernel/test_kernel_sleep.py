@@ -36,6 +36,7 @@ static void plat_pause(void) { pauses++, now += 1000; }
 static void plat_yield(void) { yields++, now += 1000; }
 static void plat_wait_ns(uint64_t ns) { waited += ns; }
 static int rt_knob(const char *name, const char *def) {
+    if (!strcmp(name, "SLEEP_SPIN")) return atoi(def);
     if (strcmp(name, "SLEEP_YIELD")) exit(2);
     return strcmp(set ? set : def, "0") != 0;
 }

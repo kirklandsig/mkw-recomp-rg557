@@ -34,7 +34,7 @@ HARNESS = r"""
 typedef struct {
     int prog, blend;                         // queue state
     int cb, fence, recorded, in_pass;        // the command buffer's
-    int views, nviews, cap_views, barrier_at, last_dispatch, clear_run_at, nclr, clr[4];
+    int views, nviews, cap_views, barrier_at, last_dispatch, owed, clear_run_at, nclr, clr[4];
     int fbl_img[4], fbl_aspect[4], nfbl, fbl_mask, fb_dirty, dopt_img, dopt_aspect;
     const void *fb_fs;
     uint64_t tex_serial, fs_tex_serial, pass_serial;
@@ -154,7 +154,8 @@ def test_the_right_eye_starts_where_the_left_one_did(exe: Path) -> None:
     assert lines[-3] == "upscaler: right eye"
     assert lines[-2].startswith("prog 2 blend 2 cb 7 fence 8 recorded 9 in_pass 0 views 5 clr 6 fbl 4 ")
     assert lines[-2].endswith("dirty 0xff")
-    assert lines[-1] == "eye 2 ahead 1 hud 0 queue a of 0"  # A was not left before the left eye began: nothing saved yet
+    # A was not left before the left eye began: nothing saved yet
+    assert lines[-1] == "eye 2 ahead 1 hud 0 queue a of 0"
 
 
 def test_past_four_queues_a_new_one_is_not_saved(exe: Path) -> None:

@@ -45,10 +45,10 @@ static void rt_log(const char *fmt, ...) {
 int main(void) {
     // a guest stack: two frame records above sp, the second pointing back down (a corrupt chain stops there)
     static uint64_t stack[16];
-    stack[4] = (uint64_t)(uintptr_t)&stack[8], stack[5] = 0x7000000200ull;   // {previous fp, return address}
-    stack[8] = (uint64_t)(uintptr_t)&stack[4], stack[9] = 0x7000000300ull;
+    stack[4] = (uint64_t)(uintptr_t)&stack[8], stack[5] = 0x2000000200ull;   // {previous fp, return address}
+    stack[8] = (uint64_t)(uintptr_t)&stack[4], stack[9] = 0x2000000300ull;
     Cpu c = {{0}, (uint64_t)(uintptr_t)stack};
-    c.x[29] = (uint64_t)(uintptr_t)&stack[4], c.x[30] = 0x7000000100ull;
+    c.x[29] = (uint64_t)(uintptr_t)&stack[4], c.x[30] = 0x2000000100ull;
     gfx_counters.frames = 10;
     nvn_dstk_request(2);                 // frames 11 and 12
     nvn_dstk_draw(&c);                   // frame 10: before the window
@@ -75,9 +75,11 @@ def test_the_stacks_of_a_window_of_frames(exe: Path) -> None:
     r = srccut.run(exe)
     assert r.returncode == 0, r.stderr
     stack = "main+0x100 <- main+0x200 <- main+0x300"
-    assert sorted(r.stdout.splitlines()) == sorted([  # 7cee2258, #430
-        "ctl: drawstacks for frames 11-12",
-        f"dstk: f0 depth 0x5000 n2 {stack}",
-        f"dstk: f0 depth 0x6000 n1 {stack}",
-        "dstk: 2 stacks over frames 11-12",
-    ])
+    assert sorted(r.stdout.splitlines()) == sorted(
+        [  # 7cee2258, #430
+            "ctl: drawstacks for frames 11-12",
+            f"dstk: f0 depth 0x5000 n2 {stack}",
+            f"dstk: f0 depth 0x6000 n1 {stack}",
+            "dstk: 2 stacks over frames 11-12",
+        ]
+    )

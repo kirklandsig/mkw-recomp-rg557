@@ -41,6 +41,7 @@ typedef struct {
     uint8_t *gpu_base;
     uint32_t gpu_gen, shash_epoch;
     uint64_t shash;
+    struct { uint8_t bc; } f;
 } Tex;
 static uint8_t guest[0x20000];   // guest memory: an address is an offset into it
 static uint64_t page = 0x1000;
@@ -58,6 +59,12 @@ static void log_limited(volatile int32_t *n, const char *fmt, ...) { (void)n, (v
 static void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
 static void rt_log(const char *fmt, ...) { (void)fmt; }
 static const char *cfg_get(const char *k) { return getenv(k); }
+static int rt_knob(const char *k, const char *def) { (void)k; return atoi(def); }
+#define RT_KNOB_ON(mode) ((mode) == 1)
+enum { TT_HASH, TT_HASH_N, TT_HASH_B, TT_N };   // MKW_TEX_TIMING: off
+static int64_t tex_tt[TT_N];
+static uint64_t tt_begin(void) { return 0; }
+static void tt_end(int k, uint64_t t0) { (void)k, (void)t0; }
 static uint64_t plat_mem_written(uint64_t a, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
     (void)a, (void)n, (void)pages, (void)max, (void)reset;
     return getenv("TEST_NO_WATCH") ? UINT64_MAX : 0;

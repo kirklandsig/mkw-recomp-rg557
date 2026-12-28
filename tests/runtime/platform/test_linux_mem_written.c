@@ -8,13 +8,15 @@
 
 void plat_mutex_lock(PlatMutex *m) { (void)m; }
 void plat_mutex_unlock(PlatMutex *m) { (void)m; }
+void plat_mutex_lock_shared(PlatMutex *m) { (void)m; }
+void plat_mutex_unlock_shared(PlatMutex *m) { (void)m; }
 void alt_stack(void) {}
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("FAIL: " __VA_ARGS__); putchar('\n'); } } while (0)
 
 #define PG 0x1000ull
-#define BASE 0x5000000000ull
+#define BASE 0x3000000000ull
 #define NP 512ull
 
 static uint64_t pages[NP];

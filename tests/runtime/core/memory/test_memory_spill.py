@@ -39,6 +39,8 @@ HARNESS = r"""
 struct PlatFile { FILE *f; };
 void plat_mutex_lock(PlatMutex *m) { (void)m; }
 void plat_mutex_unlock(PlatMutex *m) { (void)m; }
+void plat_mutex_lock_shared(PlatMutex *m) { (void)m; }
+void plat_mutex_unlock_shared(PlatMutex *m) { (void)m; }
 void alt_stack(void) {}
 uint64_t plat_now_ns(void) { return 0; }
 PlatMutex frz_lock;

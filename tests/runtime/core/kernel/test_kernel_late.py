@@ -45,7 +45,7 @@ static int plat_intr_doing(PlatIntr *t, char *out, size_t cap) {
     return does && snprintf(out, cap, "%s", does) > 0;
 }
 static const char *rt_guest_name(uint64_t pc, char *buf, int size) {
-    snprintf(buf, (size_t)size, "%#llx (main+%#llx)", (unsigned long long)pc, (unsigned long long)(pc - 0x7000000000ull));
+    snprintf(buf, (size_t)size, "%#llx (main+%#llx)", (unsigned long long)pc, (unsigned long long)(pc - 0x2000000000ull));
     return buf;
 }
 static void rt_log(const char *f, ...) {

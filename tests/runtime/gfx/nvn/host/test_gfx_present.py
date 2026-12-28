@@ -65,6 +65,7 @@ typedef enum {
     VK_PRESENT_MODE_IMMEDIATE_KHR = 0, VK_PRESENT_MODE_MAILBOX_KHR = 1, VK_PRESENT_MODE_FIFO_KHR = 2,
     VK_PRESENT_MODE_FIFO_RELAXED_KHR = 3,
 } VkPresentModeKHR;
+typedef enum { VK_SUCCESS = 0, VK_SUBOPTIMAL_KHR = 1000001003 } VkResult;
 typedef void *VkPhysicalDevice;
 static void *g_surface;
 static VkPresentModeKHR offered[8];
@@ -75,6 +76,7 @@ static void vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice pd, void 
     *n = n_offered;
 }
 static int vk_fg_wanted(void) { return env("TEST_FG") != NULL; }
+static int display_time_mode(void) { return 0; }   // MKW_DISPLAY_TIME: off but on Android
 
 static double refresh_hz = 60;
 static double vk_present_refresh_hz(void) { return refresh_hz; }
@@ -202,7 +204,9 @@ def test_canvas_rect(exe: Path) -> None:
     ("1.7778", "1", (1280, 720), "0 0 1280"),
     ("0", "1", (1680, 720), "0 0 1680"),          # no MKW_ASPECT: the picture as it is
 ])  # fmt: skip
-def test_only_a_frame_with_the_movie_is_cut_to_16x9(exe: Path, aspect: str, movie: str, size: tuple[int, int], expected: str) -> None:
+def test_only_a_frame_with_the_movie_is_cut_to_16x9(
+    exe: Path, aspect: str, movie: str, size: tuple[int, int], expected: str
+) -> None:
     assert run(exe, "movie", aspect, movie, *map(str, size)) == [expected]
 
 

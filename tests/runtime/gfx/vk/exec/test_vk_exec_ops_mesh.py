@@ -75,6 +75,10 @@ def test_each_dispatch_between_its_marks(tmp_path: Path) -> None:
 
 def test_the_draws_dispatches_lie_in_one_mark() -> None:
     draw = srccut.function(SOURCE, "static void op_draw_mesh_cs(")
+    # its three compute passes, in place of their calls
+    for step in ("mesh_cs_task(", "mesh_cs_compact(", "mesh_cs_mesh("):
+        assert draw.count(f"{step}ex, &m);") == 1
+        draw = draw.replace(f"{step}ex, &m);", srccut.function(SOURCE, f"static void {step}"))
     inside = draw[draw.index("vk_crumb_begin(") : draw.index("vk_crumb_end(")]
     assert inside.count("mesh_dispatch(") == draw.count("mesh_dispatch(") == 3
     assert "vkCmdDispatch" not in draw

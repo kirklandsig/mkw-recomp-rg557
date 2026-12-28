@@ -41,12 +41,12 @@ static void plat_mutex_unlock_shared(PlatRwLock *m) { (void)m; }
 static void vk_mem_grow(void **p, int *cap, size_t sz) { *cap = *cap ? *cap * 2 : 8; *p = realloc(*p, (size_t)*cap * sz); }
 
 typedef struct LazyBase LazyBase;
-typedef struct PoolRec { uint64_t import_lo, import_hi; uint8_t *smap; uint32_t flags; } PoolRec;
+typedef struct PoolRec { uint64_t import_lo, import_hi; uint8_t *smap; uint32_t flags; int zc; } PoolRec;
 typedef struct { uint64_t lo, hi, fence, part; PoolRec *pool; uint8_t *mbase, *base; LazyBase *lazy; } SRange;
 typedef struct { const void *buf; } pidx_ent;
 typedef struct { uint64_t lo, hi, wb; } SDone;
 
-static int shadow_on, shadow_live, lost_on, read_traps, wb_defer, watch_hi;
+static int shadow_on, shadow_live, lost_on, read_traps, wb_defer, watch_hi, zc_nc;
 static int32_t n_mbase;
 static PlatMutex shadow_lock, sdone_lock;
 static PlatRwLock pool_lock;
@@ -60,7 +60,7 @@ static uint64_t s_wb_bytes;
 
 // one pool: guest memory [0x10000, 0x12000) is guest[], its shadow smap[]
 static uint8_t guest[0x2000], smap[0x2000], stale[0x2000];   // smap: the GPU's bytes; stale: the CPU's cached view
-static PoolRec pool = {0x10000, 0x12000, stale, 0};
+static PoolRec pool = {0x10000, 0x12000, stale, 0, 0};
 static int invalidated;
 #define G(a) ((uint64_t)(uintptr_t)guest + ((a) - 0x10000))
 static const pidx_ent *pidx_find(int *idx, uint64_t addr, uint64_t size) {
@@ -74,6 +74,7 @@ static void shadow_inval(PoolRec *r, uint64_t lo, uint64_t hi) {
     memcpy(stale + (lo - pool.import_lo), smap + (lo - pool.import_lo), hi - lo);
     invalidated++;
 }
+static void zc_inval(uint64_t lo, uint64_t hi) { (void)lo, (void)hi; }
 static void sdone_drain(void) {}
 static void spend_take(void) {}
 static int spend_oldest(uint64_t lo, uint64_t hi) { (void)lo, (void)hi; return -1; }

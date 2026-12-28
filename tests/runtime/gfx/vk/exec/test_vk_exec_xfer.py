@@ -41,7 +41,7 @@ typedef struct { uint32_t aspect, drop, width, height, depth, levels, layers, ty
 typedef struct { struct { int format; } d; } tex_t;
 typedef struct { uint8_t set_levels, set_layers; uint32_t base_level, min_layer; } view_t;
 typedef struct { int xoffset, yoffset, zoffset, width, height, depth; } NVNcopyRegion;
-typedef struct { int vk, ideal, expand_rgb, astc_bw, astc_bh; } TexVkFormat;
+typedef struct { int vk, ideal, expand_rgb, astc_bw, astc_bh, bc; } TexVkFormat;
 enum { W_FORMAT, W_REGION };
 #define warn_once(w, ...) (printf("skip: " __VA_ARGS__), printf("\n"))
 static void rt_log(const char *f, ...) { printf("log: %.22s\n", f); }   // which line, not its numbers
@@ -197,7 +197,7 @@ typedef struct { nvn_desc d; int id; } tex_t;
 typedef struct { uint8_t set_levels, set_layers; uint32_t base_level, min_layer; } view_t;
 typedef struct { int xoffset, yoffset, zoffset, width, height, depth; } NVNcopyRegion;
 typedef struct { const tex_t *src, *dst; view_t sv, dv; uint8_t has_sv, has_dv; NVNcopyRegion sr, dr; } p_copy_t2t;
-typedef struct { int vk, ideal, expand_rgb, astc_bw, astc_bh, astc_bc7; } TexVkFormat;
+typedef struct { int vk, ideal, expand_rgb, astc_bw, astc_bh, astc_bc7, bc; } TexVkFormat;
 enum { W_FORMAT, W_REGION };
 #define warn_once(w, ...) (printf("skip: " __VA_ARGS__), printf("\n"))
 static void rt_log(const char *f, ...) { printf("log: %.22s\n", f); }

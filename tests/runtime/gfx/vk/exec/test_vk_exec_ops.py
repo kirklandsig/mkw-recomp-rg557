@@ -69,7 +69,7 @@ static VkPipeline vk_pipeline_compute_first(const GfxShader *cs, int part, void 
 }
 static void bind_pipeline(VkExec *ex, int point, VkPipeline p) { (void)ex, (void)point; printf("bind %d\n", (int)(uintptr_t)p); }
 static void vkCmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z) { (void)cb; printf("dispatch %ux%ux%u\n", x, y, z); }
-static void vk_exec_barrier(VkExec *ex) { (void)ex; printf("barrier\n"); }
+static void vk_exec_barrier_cs(VkExec *ex, int from_cs) { (void)ex, (void)from_cs; printf("barrier\n"); }
 static void vk_texture_compute_written(int id) { printf("written %#x\n", id); }
 
 #include "ops.inc"

@@ -75,6 +75,7 @@ static uint64_t plat_thread_affinity(PlatThread *t, uint64_t mask) {
     printf("%s %llx\n", t ? t->name : "replay", (unsigned long long)mask);
     return t || !self_fails-- ? all_m : 0;
 }
+static int plat_process_util_min(int util) { return printf("floor %d\n", util); }
 enum { PLAT_PRIO_NORMAL = 0, PLAT_PRIO_HIGHEST = 2 };
 static void plat_thread_priority(int prio) { printf("priority %d\n", prio); }
 static int vk_exec_par_threads(void) { return nt_chunks; }
@@ -85,6 +86,7 @@ static void vk_exec_par_place(const uint64_t *masks, int n, int active) {
     for (int i = 1; i <= n; i++) printf(" %llx", (unsigned long long)masks[i]);
     printf("\n");
 }
+static const char *cfg_get(const char *k) { return getenv(k); }
 static int rt_knob(const char *name, const char *def) {
     char key[64];
     snprintf(key, sizeof key, "MKW_%s", name);
@@ -164,8 +166,17 @@ def exe(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return srccut.build(tmp_path_factory.mktemp("place"), HARNESS, {"place.inc": cut})
 
 
-def run(exe: Path, cores: str, l3: str = "", fast: str = "0", slow: str = "0", nt: int = 0, have: str = "",
-        self_fails: int = 0, **knobs: str) -> list[list[str]]:
+def run(
+    exe: Path,
+    cores: str,
+    l3: str = "",
+    fast: str = "0",
+    slow: str = "0",
+    nt: int = 0,
+    have: str = "",
+    self_fails: int = 0,
+    **knobs: str,
+) -> list[list[str]]:
     """The affinity calls of the first placement, of a second with nothing changed, and of a third once "vk submit"
     and "vk present" exist. MKW_REPLAY_PRIO is off unless asked for ("default": left unset)."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("MKW_")}
@@ -175,7 +186,10 @@ def run(exe: Path, cores: str, l3: str = "", fast: str = "0", slow: str = "0", n
     env.update({f"MKW_{k}": v for k, v in knobs.items()})
     r = subprocess.run(
         [str(exe), cores, l3, fast, slow, str(nt), have, str(self_fails)],
-        capture_output=True, text=True, timeout=30, env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=env,
     )
     assert r.returncode == 0, r.stderr
     return [part.strip().splitlines() for part in r.stdout.split("--\n")]
@@ -249,7 +263,11 @@ def test_l3_sibling_off(exe: Path) -> None:
 
 def test_one_l3_keeps_the_chunks_with_the_process(exe: Path) -> None:
     others = bits(range(0, 5), range(6, 11))
-    assert run(exe, SMT6, nt=2, REPLAY_CORE="1")[0] == [f"chunks 2 active 0: {others} {others}", f"process {others}", "replay 20"]
+    assert run(exe, SMT6, nt=2, REPLAY_CORE="1")[0] == [
+        f"chunks 2 active 0: {others} {others}",
+        f"process {others}",
+        "replay 20",
+    ]
 
 
 def test_chain_fast_places_the_chain_and_keeps_the_rest_off_lp_cores(exe: Path) -> None:

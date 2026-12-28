@@ -31,6 +31,7 @@ static int64_t ab_clock = 5000, world_step = 99000;
 static int64_t frame_ab_clock_us(void) { return ab_clock; }
 static int64_t frame_step_world_us(void) { return world_step; }
 static uint64_t plat_now_ns(void) { return 2000000; }
+static uint64_t perf_gpu_take(void) { return 8000000; }
 static int rt_ab(void) { return 1; }
 static int cpuctr_on(void) { return 0; }
 static void cpuctr_take(uint64_t v[CPUCTR_N][CPUCTR_V]) { (void)v; }
@@ -63,5 +64,6 @@ def exe(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def test_a_row_carries_the_ab_clock(exe: Path, clock: str, world: str) -> None:
     r = srccut.run(exe, clock)
     assert r.returncode == 0, r.stderr
-    # frame, world ms, host ms, side, interval, replay, pipe, tex + astc, fence + drain, pace (µs)
-    assert r.stdout.splitlines() == [f"2\t{world}\t2.000\t1\t16666\t7000\t1000\t5000\t9000\t6000"]  # 4764d50c, #590
+    # frame, world ms, host ms, side, interval, replay, pipe, tex + astc, fence + drain, pace, GPU (µs)
+    row = f"2\t{world}\t2.000\t1\t16666\t7000\t1000\t5000\t9000\t6000\t8000"
+    assert r.stdout.splitlines() == [row]  # 4764d50c, #590
