@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "tools/i18n"))
 import catalog  # noqa: E402
 import devanagari  # noqa: E402
 
-GAME = ("i18n/game/base/hi.tsv", "i18n/game/1.8.0/hi.tsv")
+GAME = [t for t in ("i18n/game/base/hi.tsv", "i18n/game/1.8.0/hi.tsv") if (ROOT / t).exists()]  # not in the Android port
 UI = "i18n/ui/hi.po"
 
 

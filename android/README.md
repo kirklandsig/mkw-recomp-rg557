@@ -4,6 +4,9 @@ Mario Kart World on an Android handheld: the runtime as `libmain.so` under SDL's
 as it is, NVN2 over the phone's Vulkan driver. **Not ready to play**: see the known problems. Nothing of the game is here;
 everything is built on your machine from your own dump.
 
+Unofficial fan project, not affiliated with or endorsed by Nintendo. Please do not ask for or share the built APK, `libmkwgame.so`,
+shader packs or dumps, in issues or anywhere else: they contain the game.
+
 ## Where it stands (27/12/2026)
 
 Measured on one device, an Anbernic RG557 (Dimensity 8300, Mali-G615 MC6, driver r44p1, 12 GB, Android 14), game 1.8.0,

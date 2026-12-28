@@ -58,6 +58,8 @@ def source() -> Path:
 def texts() -> list[str]:
     out = [NAME]
     for tsv in (ROOT / "i18n/game/base/hi.tsv", ROOT / "i18n/game/1.8.0/hi.tsv"):
+        if not tsv.exists():  # the Android port leaves the game's texts out (i18n/game/README.md)
+            continue
         for line in tsv.read_text(encoding="utf-8").splitlines():
             if "\t" in line and not line.startswith("#"):
                 out.append(line.split("\t", 1)[1])
