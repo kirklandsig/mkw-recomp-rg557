@@ -22,19 +22,30 @@
 // a frame in all, so 16 MiB a thread is enough for most; a larger draw still gets a chunk of its own size. Steam
 // Machine (Zen 4, RX 7600-class, RADV), 4 players, fixed 30 fps, 300 s races: chunks made 65 536 -> 64, none in host
 // memory, 1 % low 21.6-24.0 -> 23.5-25.8 fps (s274, s277, 05/12/2026).
+// Android: smaller ones, as half a chunk's end is lost to each thread and submission. A race asks ~100 MiB a frame there, 47
+// draws of ~2 MiB and hundreds of small ones, up to 32 MiB and more a thread and submission (RG557, 29/12/2026); 4 MiB with 96
+// kept made 8 192 of them.
+#ifdef __ANDROID__
+#define MESH_CHUNK (8ull << 20)
+#define MESH_SPARE 192
+#else
 #define MESH_CHUNK (16ull << 20)
 #define MESH_SPARE 96
+#endif
 
 typedef struct {
     VkBuffer buf;
     VmaAllocation alloc;
     VkDeviceAddress addr;
     VkDeviceSize size, used;
+    uint8_t *map;   // NULL: not mapped
 } MeshChunk;
 
 typedef struct {
     MeshChunk *c;
     int n, cap;
+    struct { const volatile uint32_t *asked; uint32_t cap, most; } pool[8];   // vk_mesh_cs_pool
+    int npool;
 } MeshHeld;
 
 static PlatMutex lock = PLAT_MUTEX_INIT;   // spare[]
@@ -44,8 +55,25 @@ static int nspare;
 static _Thread_local MeshHeld *cur;
 static _Thread_local uint64_t cur_fence;
 
+static uint32_t pool_peak = UINT32_MAX;   // the most mesh workgroups a pool was asked for of late; UINT32_MAX: none seen yet
+
+static void pools_seen(const MeshHeld *h) {
+    static uint64_t n, asked, cap, short_n;
+    for (int i = 0; i < h->npool; i++) {
+        const uint32_t a = *h->pool[i].asked, c = h->pool[i].cap, was = __atomic_load_n(&pool_peak, __ATOMIC_RELAXED);
+        if (a > h->pool[i].most) continue;   // more than it could be: its commands were recorded and never sent
+        const uint32_t kept = was == UINT32_MAX ? 0 : was - was / 256;
+        __atomic_store_n(&pool_peak, a > kept ? a : kept, __ATOMIC_RELAXED);
+        n++, asked += a, cap += c, short_n += a > c;
+        if (!(n & (n - 1)) && n >= 1024)
+            rt_log("vk: mesh pools: %llu so far, %.0f mesh workgroups asked of %.0f, the most of late %u; too small %llu times (MKW_MESH_POOL)",
+                   (unsigned long long)n, (double)asked / (double)n, (double)cap / (double)n, a > kept ? a : kept, (unsigned long long)short_n);
+    }
+}
+
 static void give_back(void *arg) {   // completion thread
     MeshHeld *h = arg;
+    pools_seen(h);
     for (int i = 0; i < h->n; i++) {
         plat_mutex_lock(&lock);
         int kept = h->c[i].size == MESH_CHUNK && nspare < MESH_SPARE;
@@ -69,8 +97,11 @@ static int new_chunk(VkDeviceSize size, MeshChunk *out) {
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n,
                              .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                                       VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                       VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (vk_mali(&c->props))   // mapped, for a pool's counter: its device-local memory is the system's
+        ai.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
     VmaAllocationInfo info;
     if (vmaCreateBuffer(c->vma, &bi, &ai, &out->buf, &out->alloc, &info) != VK_SUCCESS) return 0;
     // Where the chunk landed: with VRAM full AUTO_PREFER_DEVICE may give host memory (wbc1 on a GTX 1050 Ti: the mesh
@@ -84,7 +115,7 @@ static int new_chunk(VkDeviceSize size, MeshChunk *out) {
     else if ((k & (k - 1)) == 0) rt_log("vk: mesh scratch: %d chunks, %d in host memory", k, h);
     VkBufferDeviceAddressInfo di = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = out->buf};
     out->addr = vkGetBufferDeviceAddress(c->device, &di);
-    out->size = n, out->used = 0;
+    out->size = n, out->used = 0, out->map = info.pMappedData;
     return 1;
 }
 
@@ -107,6 +138,26 @@ int vk_mesh_cs_alloc(uint64_t fence, VkDeviceSize size, VkBuffer *buf, VkDeviceS
     *buf = c->buf, *off = c->used, *addr = c->addr + c->used;
     c->used += size;
     return 1;
+}
+
+// The size in mesh workgroups of a pool the mesh draws of a batch share (vk_exec_ops.c mesh_pools), which could ask for groups at
+// most, and its counter, *cb at *co, to be zeroed on the GPU before the compaction. A draw's own buffers hold what its tasks
+// could ask for at most, 32 mesh workgroups each: 47-88 draws a race frame took ~100 MiB, 0.5 GB with the frames under way,
+// nearly all of it empty: a batch
+// that could ask for 340 mesh workgroups asked for 12 on average and 77 at most (RG557, 29/12/2026). A pool has twice the most one was asked for of late, or everything when that is
+// not known or small. 0: no pools here (MKW_MESH_POOL=0, or the counter cannot be read back).
+#define POOL_LEAST 256u
+uint32_t vk_mesh_cs_pool(uint64_t fence, uint64_t groups, VkBuffer *cb, VkDeviceSize *co, VkDeviceAddress *ca) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("MESH_POOL", "1") != 0;
+    if (!on || groups > UINT32_MAX || !vk_mesh_cs_alloc(fence, 4, cb, co, ca)) return 0;
+    const uint8_t *map = cur->c[cur->n - 1].map;
+    if (!map || cur->npool == (int)(sizeof cur->pool / sizeof *cur->pool)) return 0;
+    const uint64_t peak = __atomic_load_n(&pool_peak, __ATOMIC_RELAXED), want = peak * 2 > POOL_LEAST ? peak * 2 : POOL_LEAST;
+    const uint32_t cap = (uint32_t)(peak == UINT32_MAX || want > groups ? groups : want);
+    cur->pool[cur->npool].asked = (const volatile uint32_t *)(const void *)(map + *co), cur->pool[cur->npool].most = (uint32_t)groups;
+    cur->pool[cur->npool++].cap = cap;
+    return cap;
 }
 
 // Task/mesh draws go through the compute passes on a device without VK_EXT_mesh_shader, and with MKW_MESH_COMPUTE=1
@@ -144,7 +195,7 @@ static VkPipelineLayout compact_layout;
 static void compact_make(void *arg) {
     (void)arg;
     VkCtx *c = vk_ctx();
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 48};
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .pushConstantRangeCount = 1,
                                      .pPushConstantRanges = &pr};
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof mesh_compact_spv,

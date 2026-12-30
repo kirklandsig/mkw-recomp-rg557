@@ -183,7 +183,11 @@ void vk_upload_work(uint64_t texels) {
 // the headroom thread (vk_headroom.c) or a burst of uploads held every staging allocation of the render thread: one
 // took 47-50 ms, for a few bytes, in the first frame after a save load. Larger buffers than a block go to the default
 // pool.
+#ifdef __ANDROID__
+#define STG_BLOCK (16ull << 20)   // 1 MiB of the two of 64 in use in a race (RG557, 29/12/2026)
+#else
 #define STG_BLOCK (64ull << 20)
+#endif
 #define STG_MIN_BLOCKS 2
 static VmaPool stg_pool;
 static int stg_pool_tried;

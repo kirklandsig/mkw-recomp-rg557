@@ -257,7 +257,7 @@ IO = r"""
 static void nvn2_ww_kernel(uint64_t a, uint64_t n) { (void)a, (void)n; }
 #define thaw_range_locked(a, n, why) ((void)0)
 #define plat_ww_faults() 0   /* no write watch by faults */
-#define plat_ww_hold(on) ((void)0)
+#define plat_ww_hold(addr, n, on) ((void)0)   /* the ranges mem_share asks about */
 #define plat_ww_dirty(a, n) ((void)0)
 static uint64_t mark_lo, mark_hi;
 static void mem_mark(uint64_t a, uint64_t n) { mark_lo = a, mark_hi = a + n; }
@@ -274,7 +274,7 @@ int main(void) {
 
 def test_a_kernel_write_marks_its_pages_when_it_returns(tmp_path: Path) -> None:
     memory = ROOT / "runtime/core/memory/memory.c"
-    cut = srccut.between(memory, "#define IO_N 64", "void mem_io_begin(")
+    cut = srccut.between(memory, "void nvn2_write_watch_kernel(", "void mem_io_begin(")
     cut += srccut.function(memory, "void mem_io_begin(") + srccut.function(memory, "void mem_io_end(")
     out = srccut.run(srccut.build(tmp_path, IO, {"io.inc": cut}, "io", ("-std=gnu11", "-Wall")))
     assert out.stdout.split() == ["0", "0x5ff0", "0x6010"], out.stdout + out.stderr

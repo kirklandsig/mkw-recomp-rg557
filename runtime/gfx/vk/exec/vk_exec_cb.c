@@ -375,6 +375,7 @@ void bind_vertex_buffers(VkExec *ex, uint32_t streams) {
             seg_cap_span(r->address, &o, sp.buffer);
         }
         uint64_t n = r->size && r->size < sp.avail ? r->size : sp.avail;
+        vk_mem_in_place(r->address, n);
         vb[b] = sp.buffer, vo[b] = sp.offset, vsz[b] = n, vcls[b] = sp.cls, vpool[b] = sp.pool;
     }
     memcpy(B.vcls, vcls, sizeof vcls), memcpy(B.vpool, vpool, sizeof vpool);

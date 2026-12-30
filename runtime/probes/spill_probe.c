@@ -43,7 +43,7 @@ static uint64_t spill(uint64_t a) {   // the write watch's marks taken first, as
 }
 
 static int64_t spilled_now(void) {
-    int64_t s[5];
+    int64_t s[6];
     mem_spill_stats(s);
     return s[0];
 }
@@ -79,7 +79,11 @@ int probe_spill(void) {
     mem_thaw(a, SIZE);
     expect(spilled_now() == 0 && check(a, 0, SIZE) == 0, "a thaw fills every page it covers");
 
+    int64_t w0[6], w1[6];
+    mem_spill_stats(w0);
     expect(spill(a) == SIZE, "spilled again after a write and a thaw");
+    mem_spill_stats(w1);
+    expect(w1[5] == w0[5], "what its slots hold already is not written again");
     Part parts[4];
     PlatThread *t[4];
     for (int i = 0; i < 4; i++) {
@@ -99,7 +103,7 @@ int probe_spill(void) {
     mem_spill_reserve(2048ull << 20);
     expect(spill(b) == SIZE && check(b, 0, SIZE) == 0, "with room again, the new pages spill and fill");
 
-    int64_t s[5];
+    int64_t s[6];
     mem_spill_stats(s);
     printf("     totals: spilled %lld pages (all-zero %lld), filled by an access %lld, by a thaw %lld\n",
            (long long)s[1], (long long)s[2], (long long)s[3], (long long)s[4]);

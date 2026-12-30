@@ -359,35 +359,22 @@ void mem_untrap(uint64_t a, uint64_t n) {
 
 // ---- pages the GPU shares (MKW_UDMABUF, gfx/vk/mem/vk_mem_zc.c)
 // A file read in flight writes its buffer from the kernel, at any time until it returns: a range it covers is not
-// swapped for another mapping meanwhile, its bytes would go to the pages that left. Under frz_lock.
-#define IO_N 64
-static struct { uint64_t lo, hi; } io[IO_N];
-static int io_lost;   // reads in flight past IO_N: no range is swapped while there are any
-
+// swapped for another mapping meanwhile (mem_share), its bytes would go to the pages that left.
 void nvn2_write_watch_kernel(uint64_t a, uint64_t n);   // gfx/nvn/procs/nvn2.c
 void mem_io_begin(uint64_t a, uint64_t n) {
     mem_commit_range(a, n);
-    if (plat_ww_faults()) plat_ww_hold(1), plat_ww_dirty(a, n);
+    plat_ww_hold(a, n, 1);
     nvn2_write_watch_kernel(a, n);
     plat_mutex_lock(&frz_lock);
     thaw_range_locked(a, n, 2);
-    int i = 0;
-    while (i < IO_N && io[i].hi) i++;
-    if (i < IO_N) io[i].lo = a, io[i].hi = a + n;
-    else io_lost++;
     plat_mutex_unlock(&frz_lock);
+    if (plat_ww_faults()) plat_ww_dirty(a, n);   // after a swap that was under way: its pages come protected
 }
 
 // The pages are marked here, for every kernel write: file reads, socket receives, eventfd counters, random bytes.
 void mem_io_end(uint64_t a, uint64_t n) {
-    if (plat_ww_faults()) plat_ww_hold(0);
     mem_mark(a, n);
-    plat_mutex_lock(&frz_lock);
-    int i = 0;
-    while (i < IO_N && !(io[i].lo == a && io[i].hi == a + n)) i++;
-    if (i < IO_N) io[i].lo = io[i].hi = 0;
-    else io_lost--;
-    plat_mutex_unlock(&frz_lock);
+    plat_ww_hold(a, n, 0);
 }
 
 // Before the kernel reads guest memory (a file write, a socket send, setsockopt): a trapped page (a read trap, an
@@ -410,8 +397,7 @@ int mem_share(uint64_t lo, uint64_t hi, const PlatShared *s, uint64_t off) {
     if (!watched(lo, hi - lo)) return 0;
     int ok = 0;
     plat_mutex_lock(&frz_lock);
-    for (int i = 0; i < IO_N; i++)
-        if (io_lost || (io[i].hi > lo && io[i].lo < hi)) goto out;
+    if (plat_ww_held(lo, hi)) goto out;
     thaw_range_locked(lo, hi - lo, 2);
     uint64_t end;
     if (plat_mem_state(lo, hi, &end) != PLAT_PROT_RW || end < hi) goto out;   // a hole or a guest protection

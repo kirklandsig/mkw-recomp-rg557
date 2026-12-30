@@ -14,4 +14,9 @@ void ww_register(uint64_t addr, uint64_t n);
 int plat_mem_any_shared(uint64_t addr, uint64_t n);
 int plat_mem_unshare(uint64_t addr, uint64_t n);   // those of the range become fresh inaccessible pages; 1 on success
 void share_forget(uint64_t addr, uint64_t n);      // the range was mapped over
+int share_remap(uint64_t addr, uint64_t n, int prot);   // shared pages, one run of their dma-buf, as one mapping. 0: left as they are
+// Around every change of the guest range's mappings, protections and page states: the write watch by faults maps shared pages
+// again where it finds them (linux_mem.c wf_mend). 1: that watch is on.
+int wf_exclusive(int hold);
+void wf_protected(uint64_t addr, uint64_t n);   // under it: the pages are read-only, their next write faults
 void alt_stack(void);   // linux.c: a signal stack for the calling thread (the fault handler in linux_mem.c runs on it)

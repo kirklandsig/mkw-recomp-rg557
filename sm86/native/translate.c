@@ -292,7 +292,7 @@ static void assemble(StBuilder *b, const Sm86Input *input, const char **source, 
         tail_cs = b->task ? st_TASK_MAIN_CS : layout ? mesh.tail : st_MESH_MAIN_CS;
         if (layout)
             b->reflection = st_json_add(b, b->reflection, "mesh_output",
-                                        F("\"%u,%u,%u\"", mesh.vertices, mesh.primitives, mesh.stride));
+                                        F("\"%u,%u,%u,2,%u\"", mesh.vertices, mesh.primitives, mesh.stride, st_mesh_scratch(&mesh)));
     }
     for (size_t k = 0; k < search.n; k++) {
         st_line(b->c, &head, search.v[k]);

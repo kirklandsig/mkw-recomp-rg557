@@ -30,7 +30,6 @@
 #define WEAK __attribute__((weak))
 
 typedef struct { uint64_t fence; void (*fn)(void *); void *arg; } Pending;
-typedef struct { VkCommandBuffer cb; uint64_t fence; } CmdSlot;   // reusable once the timeline reached fence
 
 static PlatMutex start_lock = PLAT_MUTEX_INIT;
 static int started;
@@ -39,7 +38,7 @@ static PlatThread *completion_thread;
 // Submissions: one at a time, so timeline values are signalled in the order they are handed out.
 static PlatMutex sub_lock = PLAT_MUTEX_INIT;
 static VkCommandPool cmd_pool;
-static CmdSlot *slots;
+static VkCbSlot *slots;
 static int nslots;
 static int cur_slot;          // the slot vk_sync_submit records into now (an index: take_slot may move slots)
 static uint64_t cur_fence;    // the value of the submission being recorded
@@ -404,20 +403,35 @@ void vk_sync_start(void) {
     plat_mutex_unlock(&start_lock);
 }
 
+// Kept until its buffer is begun again, a race's command memory swung between 300 and 900 MiB (VK_EXT_device_memory_report on a
+// Mali-G615, 29/12/2026), and the kernel's count of the process stayed at the most of it: ~0.4 GB more than with this.
+#define CB_TRIM_EVERY 256u   // buffers claimed of a pool between two trims
+void vk_cb_release(VkCommandPool pool, VkCbSlot *s, int n, uint64_t gpu, uint32_t *claims) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("CB_RELEASE", RT_ANDROID ? "1" : "0");
+    if (!RT_KNOB_ON(on)) return;
+    for (int i = 0; i < n; i++)
+        if (s[i].fence && s[i].fence <= gpu)
+            vkResetCommandBuffer(s[i].cb, VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT), s[i].fence = 0;
+    if (++*claims % CB_TRIM_EVERY == 0) vkTrimCommandPool(vk_ctx()->device, pool, 0);
+}
+
 // The index of a command buffer the GPU no longer uses, claimed for value `fence`. Called with sub_lock held; may move
 // slots[].
 static int claim_slot(VkCtx *c, uint64_t fence) {
     uint64_t gpu = 0;
     vkGetSemaphoreCounterValue(c->device, c->timeline, &gpu);
+    static uint32_t claims;   // sub_lock
+    vk_cb_release(cmd_pool, slots, nslots, gpu, &claims);
     for (int i = 0; i < nslots; i++)
         if (slots[i].fence <= gpu) {
             slots[i].fence = fence;
             return i;
         }
-    CmdSlot *n = realloc(slots, sizeof *n * (size_t)(nslots + 1));
+    VkCbSlot *n = realloc(slots, sizeof *n * (size_t)(nslots + 1));
     if (!n) rt_fatal("vk: out of memory (command buffers)");
     slots = n;
-    CmdSlot *s = &slots[nslots];
+    VkCbSlot *s = &slots[nslots];
     VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = cmd_pool,
                                       .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
     if (vkAllocateCommandBuffers(c->device, &ai, &s->cb) != VK_SUCCESS) rt_fatal("vk: command buffer allocation");
@@ -427,7 +441,7 @@ static int claim_slot(VkCtx *c, uint64_t fence) {
 
 int vk_sync_cb_count(void) { return nslots; }   // command buffers made for submissions, never freed (vk_mem_log.c)
 
-static CmdSlot *take_slot(VkCtx *c, uint64_t fence) {
+static VkCbSlot *take_slot(VkCtx *c, uint64_t fence) {
     cur_slot = claim_slot(c, fence);
     return &slots[cur_slot];
 }
@@ -664,7 +678,7 @@ VkCommandBuffer vk_sync_split_with(const VkCommandBuffer *extra, int nextra) {
     for (int i = 0; i < nep; i++) mem_early_part_pub(epages[i], cur_fence, part_val + 1);   // MKW_EARLY_PART
     vk_mem_note_submit(++part_val);   // objects destroyed from here on may be in use by the part just submitted
     if (ss) k0 = kern_now_ns();
-    CmdSlot *s = take_slot(c, cur_fence);   // the submitted part keeps its slot until the value is reached
+    VkCbSlot *s = take_slot(c, cur_fence);   // the submitted part keeps its slot until the value is reached
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     if (ss) q1 = kern_now_ns(), ss_ns[SS_SPLIT_CLAIM] += q1 - k0, k0 = q1;
@@ -688,6 +702,19 @@ uint64_t vk_sync_reserve(void) {
     return v;
 }
 
+// What the submission wrote is for the CPU too: the game reads it, and so does the next submission's copy (vk_usnap.c). The
+// semaphore's signal does not make it visible to the host, only a barrier to the host stage does. Without one a Mali-G615 kept
+// some of it in its own cache past the fence: of the buffers the GPU rewrites every frame the CPU still read the old bytes
+// in up to a fifth of the looks (RG557, 29/12/2026), and as its caches are cleared once, at the fence (vk_mem_zc.c
+// zc_inval), for as long as it kept the lines it loaded then.
+static void to_host(VkCommandBuffer cb) {
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                           .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
+                           .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    vkCmdPipelineBarrier2(cb, &di);
+}
+
 uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     vk_sync_start();
     VkCtx *c = vk_ctx();
@@ -700,7 +727,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     uint64_t fence = __atomic_load_n(&issued, __ATOMIC_ACQUIRE) + 1;
     cur_fence = fence;
     vk_mem_recording(fence);
-    CmdSlot *s = take_slot(c, fence);
+    VkCbSlot *s = take_slot(c, fence);
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     cpuctr_tick(CPUCTR_REPLAY_OUT);   // MKW_CPU_COUNTERS: the replay thread outside its recordings
@@ -714,7 +741,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     if (ss) ss_ns[SS_WALK] += kern_now_ns() - q0;
     s = &slots[cur_slot];   // the last part (vk_sync_split)
     rec_end();
-    if (recorded) vk_ts_end(s->cb, fence);
+    if (recorded) to_host(s->cb), vk_ts_end(s->cb, fence);
     else vk_ts_drop();
     vkEndCommandBuffer(s->cb);
     perf_replay(t0);
@@ -766,6 +793,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     vk_mem_note_submit(++part_val);
     vk_mem_recording(0);
     if (vk_sim_on()) vk_sim_issue(fence);
+    vk_mem_in_place_guard(fence);
     plat_mutex_lock(&st_lock);
     issued_part = part_val;
     __atomic_store_n(&issued, fence, __ATOMIC_RELEASE);

@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
         st_line(&c, &head, "#version 460");
         if (!st_mesh_output(&b, &given, &m)) return printf("no layout"), 0;
         StLines cs = st_wrap_head(&b, head, 1, &m), own = st_wrap_head(&b, head, 0, &m);
-        printf("%u,%u,%u\n%s\n%s", m.vertices, m.primitives, m.stride, st_join(&c, &cs, "\n"), m.tail);
+        printf("%u,%u,%u,2,%u\n%s\n%s", m.vertices, m.primitives, m.stride, st_mesh_scratch(&m), st_join(&c, &cs, "\n"), m.tail);
         if (m.native_tail) printf("\n%s\n%s", st_join(&c, &own, "\n"), m.native_tail);
     }
     return 0;

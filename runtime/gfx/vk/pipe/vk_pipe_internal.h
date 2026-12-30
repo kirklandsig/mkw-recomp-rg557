@@ -107,7 +107,7 @@ typedef struct {
     VkDescriptorSetLayoutBinding b[MAX_BINDINGS];
     VkPipeBinding pb[MAX_BINDINGS];
 } Bindings;
-#define MESH_PC_BYTES 48               // sm86/translate/glsl/head.py MeshPass: four buffer addresses and has_task
+#define MESH_PC_BYTES 48               // sm86/translate/glsl/head.py MeshPass
 
 #define VS_OUTS_CAP 8192
 

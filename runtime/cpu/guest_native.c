@@ -143,10 +143,43 @@ __asm__(".text\n"
         ".size gn_site_stub, .-gn_site_stub\n");
 
 // ---- sites
-enum { K_SVC, K_BRK, K_UDF, K_TICKS, K_SPIN, K_HOOK, K_TPIDR };
+enum { K_SVC, K_BRK, K_UDF, K_TICKS, K_SPIN, K_HOOK, K_TPIDR, K_GRID };
 typedef struct { uint64_t pc, tail; uint32_t imm; uint8_t kind, reg; } Site;
 static Site *sites;
 static uint32_t nsites, cap_sites;
+
+// The game leaves out what the last picture's depth hides. main+0x237ea0 (1.8.0) takes that depth from what the GPU wrote: a grid
+// of the nearest and farthest depth per tile with the camera it was seen from, and behind it the number of its frame. Of two
+// such blocks it takes the one with the last frame's number, else the one with the number before, else none. On the console
+// a block with the right number is whole. With fence waits that end at the recording (MKW_FENCE_EARLY) the GPU may be at it
+// still, and the game took a grid half written. So the number of a block the GPU has yet to finish is not the one looked
+// for: the game goes on to the block before, and without either it leaves nothing out. To wait for the older one instead
+// held the frame up for the GPU two frames behind: 24.8 fps against 26.4 in West City on a hot phone (29/12/2026).
+#define GRID_NUMBER 5312u
+#define GRID_BYTES 0x14d0u
+static const struct { uint32_t off, orig; } grid_sites[] = {{0x237fec, 0xb954c2a8u}, {0x2383a0, 0xb954c2a8u}};   // ldr w8, [x21, #5312]
+int gn_grid_on(void) {
+    static int mode = -1;
+    if (mode < 0) mode = rt_knob("DEPTH_GRID", "1");
+    return RT_KNOB_ON(mode);
+}
+static void grid_number(Cpu *c, int older) {
+    static uint64_t asked[2], unfinished[2];
+    const uint64_t b = c->x[21];
+    if (gn_grid_on()) {
+        const uint64_t n = __atomic_add_fetch(&asked[older], 1, __ATOMIC_RELAXED);
+        if (older && !(n % 1800))
+            rt_log("guest native: the depth grid of the last frame unfinished %llu of %llu times, the one before %llu of %llu",
+                   (unsigned long long)unfinished[0], (unsigned long long)asked[0], (unsigned long long)unfinished[1], (unsigned long long)n);
+        if (mem_early_writer(b, GRID_BYTES)) {
+            __atomic_fetch_add(&unfinished[older], 1, __ATOMIC_RELAXED);
+            c->x[8] = (uint32_t)~c->x[9];   // not the number looked for
+            return;
+        }
+        if (mem_cache_drop) mem_cache_drop(b, b + GRID_BYTES);
+    }
+    c->x[8] = LD32(b + GRID_NUMBER);
+}
 
 __attribute__((used)) void gn_site(Cpu *c, uint32_t i) {
     const Site *s = &sites[i];
@@ -156,6 +189,7 @@ __attribute__((used)) void gn_site(Cpu *c, uint32_t i) {
     case K_SPIN: rt_spin_gate(c, s->pc); break;
     case K_HOOK: fnprof_hit(s->pc, c->x[30], c->x[0]); break;
     case K_TPIDR: c->tpidr = s->reg == 31 ? 0 : c->x[s->reg]; break;   // MSR: the host's own thread pointer stays
+    case K_GRID: grid_number(c, (int)s->imm); break;
     case K_BRK: rt_brk(c, s->imm, s->pc);
     default: rt_udf(c, s->pc);
     }
@@ -342,6 +376,17 @@ static void apply_ahead(void) {
     }
 }
 
+static void apply_grid(void) {
+    for (size_t i = 0; i < sizeof grid_sites / sizeof *grid_sites; i++) {
+        const uint64_t pc = module_base(0) + grid_sites[i].off;
+        check_word(pc, grid_sites[i].orig, "a depth grid's frame number");
+        uint32_t *stub = at;
+        emit_call(new_site(K_GRID, pc, (uint32_t)i, 0));
+        emit_b(pc + 4);
+        patch(pc, stub), cnt.sites++;
+    }
+}
+
 // A spin wait's back edge: the branch as it was, taken by way of rt_spin_gate.
 static void apply_spins(void) {
     for (size_t i = 0; i < sizeof gn_spins / sizeof *gn_spins; i++) {
@@ -456,6 +501,7 @@ void gn_install(void) {
     for (int i = 0; i < g->nmodules; i++) protect(lo[i], hi[i], PROT_READ | PROT_WRITE, g->modules[i].name);
     apply_sites();
     apply_ahead();
+    apply_grid();
     apply_spins();
     for (int i = 0; i < g->nmodules; i++) scan_text(lo[i], hi[i]);
     apply_hooks();
@@ -493,6 +539,7 @@ void gn_run(Cpu *c) {
 }
 #else
 void gn_signal(uint64_t pc) { (void)pc; }
+int gn_grid_on(void) { return 0; }
 void gn_install(void) {}
 void gn_run(Cpu *c) { (void)c; }
 int gn_wanted(void) { return 0; }

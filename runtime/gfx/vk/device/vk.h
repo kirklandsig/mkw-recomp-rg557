@@ -109,6 +109,7 @@ typedef struct VkCtx {
     int has_present_id;                     // VK_KHR_present_id with presentId: Reflex's markers name the presents
     int has_memory_priority;                // VK_EXT_memory_priority on: blocks get a priority (vk_mem_prio.c)
     int has_maint6;                         // VK_KHR_maintenance6 on
+    int has_compression_control;            // VK_EXT_image_compression_control on
     int has_block_view_layers;              // maintenance6 blockTexelViewCompatibleMultipleLayers: an uncompressed view
                                             // of a BC image may span its layers (vk_astc.c direct store)
     int has_pageable;                       // VK_EXT_pageable_device_local_memory on: it can change later
@@ -356,8 +357,17 @@ void vk_usnap_mirror(uint64_t addr, VkDescriptorBufferInfo *io);   // 3D: from v
 const uint8_t *vk_usnap_map(VkBuffer b);   // the host mapping of a snapshot arena vk_usnap_find hands out, else NULL
 int vk_usnap_find_buf(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferInfo *out);   // storage or vertex buffer
 uint64_t vk_usnap_ssbo_max(void);   // MKW_USNAP_SSBO: storage buffers up to this size in the uniform snapshot, 0 none
-uint64_t vk_usnap_vbuf_max(void);   // MKW_USNAP_VBUF: vertex buffers in the snapshot (bytes, 0 off)
-void vk_mem_resolve_rest(uint64_t addr, uint64_t avail);   // a use whose size is unknown: the pool's rest, up to 16 MiB, cleaned (vk_mem_zc.c)
+uint64_t vk_usnap_vbuf_max(void);   // MKW_USNAP_VBUF: vertex and index buffers in the snapshot (bytes, 0 off)
+uint64_t vk_usnap_indices(uint32_t op, const void *payload, uint64_t *at);   // the bytes of indices an indexed draw reads
+// vk_mem_inplace.c: a draw reads the storage, vertex or index buffer [addr, addr + n) in the game's own pages; before the
+// submission that does is handed over, those pages are protected
+void vk_mem_in_place(uint64_t addr, uint64_t n);
+void vk_mem_in_place_guard(uint64_t fence);
+void vk_mem_cpu_clean(uint64_t addr, uint64_t n);   // the GPU is about to use [addr, addr + n): the CPU's caches written out (vk_mem_zc.c)
+// A command buffer the GPU is done with gives its memory to its pool at the pool's next use, for the thread's other buffers,
+// and the pool what it has over to the system now and then (vk_sync.c). MKW_CB_RELEASE, default 1 on Android, else 0.
+typedef struct { VkCommandBuffer cb; uint64_t fence; } VkCbSlot;   // reusable once the timeline reached fence
+void vk_cb_release(VkCommandPool pool, VkCbSlot *s, int n, uint64_t gpu, uint32_t *claims);   // gpu: reached; claims: the pool's count
 int vk_mem_zero_copy(void);         // MKW_UDMABUF: pools may be the game's own pages (vk_mem_zc.c)
 void vk_usnap_drop(uint64_t addr, uint64_t n);   // the replay makes the GPU write [addr, addr+n) of guest memory
 void vk_usnap_drop_pos(uint64_t addr, uint64_t n, uint64_t pos);   // MKW_PLAN_DROP: pre-stamp drop_at during plan()
@@ -369,12 +379,12 @@ void vk_ubo_watch(const struct VkExec *ex, int st);   // MKW_UBO_WATCH (diag/vk_
 void vk_cs_hash(struct VkExec *ex, uint64_t caller, uint64_t ind, int post);   // MKW_CS_HASH (diag/vk_cs_hash.c)
 extern int vk_usnap_host_wanted;   // set by a reader of vk_usnap_peek: the host copy is kept from the next submission
 // MKW_REPLAY_PAR: a chunk that records before an earlier chunk's GPU write still binds the copy there. With a log set
-// on a thread, its snapshot hits are listed as region index (vk_usnap_regions of them) and replay position, so the join
-// finds the hits a drop at an earlier position (vk_usnap_drop_at) has made wrong and records those chunks again.
-typedef struct { int *hit, nhit, chit, *hpos, nhpos, chpos; } VkUsnapLog;
+// on a thread, its snapshot hits are listed with their bytes and replay position, so the join finds the hits a write of
+// those bytes at an earlier position has made wrong (vk_usnap_wrong) and records those chunks again.
+typedef struct { uint64_t lo, hi, pos; int region; } VkUsnapHit;
+typedef struct { VkUsnapHit *hit; int nhit, chit; } VkUsnapLog;
 void vk_usnap_log(VkUsnapLog *l);   // NULL: stop
-int vk_usnap_regions(void);
-uint64_t vk_usnap_drop_at(int region);
+int vk_usnap_wrong(const VkUsnapLog *l);
 uint64_t vk_exec_op_pos(void);   // vk_exec.c: the replay position of the op this thread records (1 for the first)
 // vk_spec.c: specialization of fixed-address constant words
 int vk_spec_census_on(void);
@@ -1039,6 +1049,7 @@ VkPipeline vk_pipeline_compute_first(const GfxShader *cs, uint32_t first, const 
 // submission (fence): buffer, offset and GPU address; 0 when no memory.
 int vk_mesh_cs_on(void);
 int vk_mesh_cs_alloc(uint64_t fence, VkDeviceSize size, VkBuffer *buf, VkDeviceSize *off, VkDeviceAddress *addr);
+uint32_t vk_mesh_cs_pool(uint64_t fence, uint64_t groups, VkBuffer *cb, VkDeviceSize *co, VkDeviceAddress *ca);
 VkPipeline vk_mesh_cs_compact_pipeline(VkPipelineLayout *layout);   // runtime/shaders/mesh/mesh_compact.comp
 // Records every dynamic state that VkPipeState determines, after binding a graphics pipeline: cull mode, front face,
 // topology, depth and stencil tests and ops, depth bias enable, rasterizer discard, vertex input, and, where the GPU

@@ -31,6 +31,7 @@ static uint64_t *meta;   // per guest page: fence << 8 | kind << 4 | protection 
 // when it has not finished, not for N (=2 waited for N: ~1 wait a frame of 7-16 ms, ews5).
 uint64_t *mem_lastf, *mem_prevf;
 int mem_fence_early;
+void (*mem_cache_drop)(uint64_t lo, uint64_t hi);
 uint64_t mem_early_rel;
 // Per guest page, the 64-byte pieces the two newest recorded writers write (fence, mask): which bytes an unfinished
 // writer leaves pending, for mem_early_invalidate. wm_lock.
@@ -234,6 +235,21 @@ static int pending_writes(uint64_t p, uint64_t f, uint64_t done, uint64_t want) 
     return !writer_mask(p, f, &m) || (m & want);
 }
 
+// The newest submission the GPU has yet to finish that writes [a, a+n), 0 none. One whose writes are not known counts.
+uint64_t mem_early_writer(uint64_t a, uint64_t n) {
+    if (!n || mem_early_on() <= 0 || !wmask || !mem_fence_done || a + n > RT_ADDRESS_LIMIT) return 0;
+    const uint64_t done = mem_fence_done();
+    uint64_t f = 0;
+    plat_mutex_lock(&frz_lock);
+    for (uint64_t p = a & ~(PAGE - 1); p < a + n; p += PAGE) {
+        const uint64_t bits = page_bits(p, a, a + n), by[2] = {mem_lastf[p / PAGE], mem_prevf[p / PAGE]};
+        for (int i = 0; i < 2; i++)
+            if (by[i] > f && pending_writes(p, by[i], done, bits)) f = by[i];
+    }
+    plat_mutex_unlock(&frz_lock);
+    return f;
+}
+
 static int range_on(void) {   // MKW_EARLY_READ_RANGE (default 1; "ab"): wait only for a writer of the bytes read
     static int on = -1;
     if (on < 0) on = rt_knob("EARLY_READ_RANGE", "1");
@@ -298,6 +314,20 @@ void mem_early_watch(uint64_t a, uint64_t n, uint64_t fence, int kind) {
     plat_mutex_unlock(&frz_lock);
 }
 
+// The game is about to write what submission fence reads in its own pages (vk_mem_inplace.c), told that it was done
+// before the GPU finished it (MKW_FENCE_EARLY): the wait it would have had on a console. Host threads do not wait: the
+// GPU's end may need them.
+static int64_t wwaits, wwait_ns, wwait_max;   // since the last log line
+void mem_early_write_wait(uint64_t fence) {
+    if (!tcur || !fence_wait || fence <= mem_fence_done()) return;
+    const uint64_t t0 = plat_now_ns();
+    fence_wait(fence, 500000000ull);
+    const int64_t ns = (int64_t)(plat_now_ns() - t0);
+    __atomic_add_fetch(&wwaits, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&wwait_ns, ns, __ATOMIC_RELAXED);
+    if (ns > __atomic_load_n(&wwait_max, __ATOMIC_RELAXED)) __atomic_store_n(&wwait_max, ns, __ATOMIC_RELAXED);
+}
+
 // The game's own code that reads back what the GPU wrote and takes an older frame's as well (MKW_EARLY_READ_OLD, default
 // 1; "ab"; with the game's code native, where the fault's address is the game's): no wait for the GPU, the bytes of the
 // last frame it finished. With the game a frame ahead (MKW_FENCE_AHEAD) such a wait is for the whole frame before.
@@ -305,14 +335,12 @@ void mem_early_watch(uint64_t a, uint64_t n, uint64_t fence, int kind) {
 // that wrote it and the function tells the one of two frames before from an older one itself (+0x58e4).
 // main+0x237ea0: results for one of the last two frames, each block with its frame's number (+0x14c0), which the function
 // checks before it takes one: 342 of 345 waits changed no byte of the page (MKW_EARLY_READ_DRY=diff, 26/12/2026).
-static const struct { uint64_t lo, hi; } older_ok[] = {{0x2000238760, 0x2000238c00}, {0x2000237ea0, 0x2000238720}};
 static int reads_older(uint64_t pc) {
     static int mode = -1;
     if (mode < 0) mode = gn_on && rt_game()->version == 180 ? rt_knob("EARLY_READ_OLD", "1") : 0;
     if (!mode || pc >= RT_ADDRESS_LIMIT || !RT_KNOB_ON(mode)) return 0;
-    for (size_t i = 0; i < sizeof older_ok / sizeof *older_ok; i++)
-        if (pc >= older_ok[i].lo && pc < older_ok[i].hi) return 1;
-    return 0;
+    if (pc >= 0x2000238760 && pc < 0x2000238c00) return 1;
+    return pc >= 0x2000237ea0 && pc < 0x2000238720 && !gn_grid_on();   // on: guest_native.c grid_number sees to it
 }
 
 // The game's code that waited, the longest first, since the last line (MKW_TRACE=perf).
@@ -434,6 +462,10 @@ void mem_early_log(uint64_t frame) {   // every frame
     if (cfg_get("MKW_AB"))
         rt_log("mem: early-read waits by MKW_AB block: A %lld, %.1f ms; B %lld, %.1f ms", (long long)ab_waits[0],
                (double)ab_wait_ns[0] / 1e6, (long long)ab_waits[1], (double)ab_wait_ns[1] / 1e6);
+    const int64_t ww = __atomic_exchange_n(&wwaits, 0, __ATOMIC_RELAXED), wns = __atomic_exchange_n(&wwait_ns, 0, __ATOMIC_RELAXED),
+                  wmx = __atomic_exchange_n(&wwait_max, 0, __ATOMIC_RELAXED);
+    if (ww) rt_log("mem: writes into what the GPU was reading that waited for it: %lld, %.1f ms in all, the longest %.1f",
+                   (long long)ww, (double)wns / 1e6, (double)wmx / 1e6);
     waits = wait_ns = range_skips = 0;
     ab_waits[0] = ab_waits[1] = ab_wait_ns[0] = ab_wait_ns[1] = 0;
     memset(piece_cnt, 0, sizeof piece_cnt);

@@ -648,7 +648,7 @@ static void poll_note(void) {
 // game waits for the last presented frame's fence 599 of 600 times, ~15-22 ms a frame (tlp1, lpc1), and the next frame's
 // recording only starts after it: the frame is the game, the recording and the GPU's tail in a row. What the game may
 // then read early waits on its own (memory_early.c, mem_early_rel), and what it may rewrite waits before the shadow copy
-// (vk_sync.c prologue).
+// (vk_sync.c prologue) or, where the GPU reads the game's own pages, at the write (gfx/vk/mem/vk_mem_inplace.c).
 static int fence_early(const GfxBackend *b) {
     static int mode = -1;
     if (mode < 0) {

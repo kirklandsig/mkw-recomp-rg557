@@ -77,6 +77,7 @@ typedef struct {
     unsigned generics;
     const char *tail, *native_tail; /* native_tail NULL: past a mesh shader's limits, the 32/64 wrapper */
 } StMeshOutput;
+unsigned st_mesh_scratch(const StMeshOutput *out);
 int st_mesh_output(StBuilder *, const Sm86Input *, StMeshOutput *); /* 0: no layout, the 32/64 wrapper */
 StLines st_wrap_head(StBuilder *, StLines, int, const StMeshOutput *);
 const char *st_json_add(StBuilder *, const char *, const char *, const char *);

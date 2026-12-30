@@ -24,14 +24,15 @@
 #include "vk_mem_internal.h"
 #include "platform/platform.h"
 
-#define STEP (2ull << 20)
+#define STEP (256ull << 10)   // per pool_lock hold
 
 static uint32_t knob_ms(const char *name, uint32_t def) {
     const char *e = cfg_get(name);
     return e && *e ? (uint32_t)strtoul(e, NULL, 10) : def;
 }
 
-// MKW_MEM_SPILL_ANY=1 (diagnosis): every lazy pool, CPU-accessible ones too, to measure what the game reads back.
+// MKW_MEM_SPILL_ANY=1 (the default on Android, linux_android.c; else off): every lazy pool, CPU-accessible ones too. What the
+// game reads or writes there comes back at the first touch.
 static int spill_any;
 
 static int eligible(const PoolRec *r) {
@@ -64,10 +65,11 @@ static void sweep_main(void *arg) {
     typedef struct { const pool_t *key; uint64_t lo, hi; } Cand;
     Cand *c = NULL;
     int cap = 0;
-    int64_t last[5] = {0};
+    int64_t last[6] = {0};
     uint32_t sweep_ms = knob_ms("MKW_MEM_SPILL_SWEEP_MS", 5000), age_ms = knob_ms("MKW_MEM_SPILL_AGE_MS", 10000);
     uint32_t mib_s = knob_ms("MKW_MEM_SPILL_MIB_S", 32), free_mib = knob_ms("MKW_MEM_SPILL_FREE_MIB", 4096);
     int spared = 1;
+    mem_spill_cooling(knob_ms("MKW_MEM_SPILL_COOL_MS", 60000));
     __atomic_store_n(&spill_any, (int)knob_ms("MKW_MEM_SPILL_ANY", 0) != 0, __ATOMIC_RELAXED);
     for (;;) {
         plat_sleep_ms(sweep_ms);
@@ -99,13 +101,13 @@ static void sweep_main(void *arg) {
                 uint64_t due = t0 + done * 1000000000ull / ((uint64_t)mib_s << 20), at = plat_now_ns();   // pace
                 if (due > at + 1000000) plat_sleep_ms((uint32_t)((due - at) / 1000000));
             }
-        int64_t s[5];
+        int64_t s[6];
         mem_spill_stats(s);
         if (memcmp(s, last, sizeof s)) {
             rt_log("mem: spill: %.1f MiB out now (+%.1f this sweep, %d pools, %.1f ms in steps over %.1f s, longest lock "
-                   "%.2f ms); so far spilled %.1f MiB (all-zero %.1f), filled back by an access %.1f MiB, by a thaw %.1f MiB",
+                   "%.2f ms); so far spilled %.1f MiB (all-zero %.1f), written %.1f, filled back by an access %.1f MiB, by a thaw %.1f MiB",
                    s[0] / 256.0, done / 1048576.0, n, steps_ns / 1e6, (plat_now_ns() - t0) / 1e9,
-                   mem_spill_hold_max_us() / 1000.0, s[1] / 256.0, s[2] / 256.0, s[3] / 256.0, s[4] / 256.0);
+                   mem_spill_hold_max_us() / 1000.0, s[1] / 256.0, s[2] / 256.0, s[5] / 256.0, s[3] / 256.0, s[4] / 256.0);
             memcpy(last, s, sizeof s);
         }
     }

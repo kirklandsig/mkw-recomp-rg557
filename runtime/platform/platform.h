@@ -291,13 +291,19 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end);
 // order; reset: those reported start over as unwritten. UINT64_MAX when writes to the range are not tracked.
 // The write watch by faults (linux_mem.c), for a kernel without the asynchronous one and code that marks no page
 // (cpu/guest_native.c): plat_mem_written's answers, a range the host wrote or is about to have the kernel write, and
-// around such a kernel write (it would fail on a protected page: no page is protected meanwhile). 0: there is none.
+// around such a kernel write (it would fail on a protected page: none of the range is protected meanwhile; kept without
+// the watch too, for plat_ww_held). 0: there is none.
 int plat_ww_faults(void);
 void plat_ww_signal(void);   // its handler, once every other one is in place
 uint64_t plat_ww_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset);
 void plat_ww_dirty(uint64_t addr, uint64_t n);
-void plat_ww_hold(int on);
+void plat_ww_hold(uint64_t addr, uint64_t n, int on);
 uint64_t plat_ww_nfaults(void);
+int plat_ww_held(uint64_t lo, uint64_t hi);   // a kernel write is under way in [lo, hi)
+// The pages of [addr, addr + n) that are open are protected, so that the next write to each faults, and are still reported as
+// written once. fn is asked before the first write to a protected page goes ahead, on the writing thread, and may wait.
+void plat_ww_guard(uint64_t addr, uint64_t n);
+void plat_ww_before(void (*fn)(uint64_t addr));
 uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset);
 // Runs of pages in [addr, addr + n) that hold data (present or swapped out, not the shared zero page), up to max
 // {start, end} pairs into runs, in address order; no write-watch state changes. UINT64_MAX where the platform cannot

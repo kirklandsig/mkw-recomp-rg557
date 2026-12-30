@@ -65,6 +65,7 @@ static int vk_usnap_find_buf(uint64_t a, uint64_t n, int align, VkDescriptorBuff
     o->buffer = 0x5a, o->offset = 0x40, o->range = n;
     return 1;
 }
+static void vk_mem_in_place(uint64_t addr, uint64_t n) { (void)addr, (void)n; }
 static int vk_mem_resolve(uint64_t a, int need, VkMemSpan *sp) {
     (void)need;
     resolves++;

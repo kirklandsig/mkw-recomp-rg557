@@ -110,6 +110,18 @@ static int restart_for(const VkExec *ex, int prim, int itype) {
     return 0;
 }
 
+// The indices of a draw from the submit's copy (MKW_USNAP_VBUF), as its vertex streams (vk_exec_cb.c); 0: read where they
+// are, up to avail bytes, and what the game writes there waits for the GPU (vk_mem_inplace.c).
+static int indices_copied(uint32_t op, const void *d, uint64_t align, const VkMemSpan *sp, VkDescriptorBufferInfo *bi) {
+    uint64_t at, n = vk_usnap_indices(op, d, &at);
+    const uint64_t max = seg_cap ? 0 : vk_usnap_vbuf_max();   // MKW_SEG keeps a segment's buffers: not a copy's
+    if (sp->cls == VK_MCLS_HOST_UNC && n && n <= max && vk_usnap_find_buf(at, n, align, bi)) return 1;
+    if (!n || n > sp->avail) n = sp->avail;
+    vk_mem_cpu_clean(at, n);
+    vk_mem_in_place(at, n);
+    return 0;
+}
+
 static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     c0_binst = (uint32_t)d->base_instance;
     static const uint32_t isize[3] = {1, 2, 4};
@@ -119,6 +131,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     vk_exec_frame.draws++;
     uint64_t bytes = (uint64_t)d->count * isize[d->itype];
     VkMemSpan sp;
+    VkDescriptorBufferInfo ib;
     if (!vk_mem_resolve(d->ibuf, bytes, &sp)) return warn_once(W_INDEX, "index buffer %#llx is not backed: draws with it are skipped", (unsigned long long)d->ibuf);
     if (d->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE) {   // no uint8 index type here: widen (host-readable backing only)
         if (sp.alloc) return warn_once(W_INDEX, "byte indices in device-local memory: draw skipped");
@@ -136,13 +149,16 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     } else if (sp.offset % isize[d->itype]) {
         return warn_once(W_INDEX, "index buffer %#llx is not aligned to its index size: draw skipped", (unsigned long long)d->ibuf);
     } else {
-        VkMemSpan o = sp;
-        VK_MEM_USE(sp);
-        if (seg_cap) seg_cap_span(d->ibuf, &o, sp.buffer);   // MKW_SEG: the index buffer its secondary binds
-        vkCmdBindIndexBuffer(ex->cb, sp.buffer, sp.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+        if (!indices_copied(OP_DRAW_IDX, d, isize[d->itype], &sp, &ib)) {
+            VkMemSpan o = sp;
+            VK_MEM_USE(sp);
+            if (seg_cap) seg_cap_span(d->ibuf, &o, sp.buffer);   // MKW_SEG: the index buffer its secondary binds
+            vk_mem_count(sp.cls, VK_MUSE_IB, bytes);
+            VK_MEM_BOUND(sp);
+            ib = (VkDescriptorBufferInfo){sp.buffer, sp.offset, 0};
+        }
+        vkCmdBindIndexBuffer(ex->cb, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
         ex->recorded++;
-        vk_mem_count(sp.cls, VK_MUSE_IB, bytes);
-        VK_MEM_BOUND(sp);
     }
     vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
                      (uint32_t)d->base_instance);
@@ -217,7 +233,6 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
         return warn_once(W_INDIRECT, "indirect draw count at %#llx is not backed or not aligned: draws skipped", (unsigned long long)d->count);
     if (indexed && (!vk_mem_resolve(d->ibuf, 1, &ib) || ib.offset % (d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4)))
         return warn_once(W_INDEX, "index buffer %#llx is not backed or not aligned: indirect draws skipped", (unsigned long long)d->ibuf);
-    if (indexed) vk_mem_resolve_rest(d->ibuf, ib.avail);   // its size is the GPU's to know
     if (!prepare_draw(ex, d->prim, 0x7fffffff, indexed ? restart_for(ex, d->prim, d->itype) : 0)) return;
     vk_exec_frame.draws++;
     vk_crumb_draw_ind(d->ind, d->count, max);
@@ -241,8 +256,13 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     }
     VK_MEM_USE(ip);
     if (indexed) {
-        VK_MEM_USE(ib);
-        vkCmdBindIndexBuffer(ex->cb, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+        const uint64_t isize = d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4;
+        VkDescriptorBufferInfo from;
+        if (!indices_copied(OP_DRAW_IDX_IND, d, isize, &ib, &from)) {
+            VK_MEM_USE(ib);
+            from = (VkDescriptorBufferInfo){ib.buffer, ib.offset, 0};
+        }
+        vkCmdBindIndexBuffer(ex->cb, from.buffer, from.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
     }
     if (d->count) VK_MEM_USE(cp);
     if (use_snap(d, indexed)) {
@@ -481,7 +501,7 @@ static void mesh_dispatch(VkExec *ex, const GfxShader *cs, uint32_t x, VkBuffer 
     vk_crumb_end(ex->cb, cs ? VK_CRUMB_DISPATCH : VK_CRUMB_OP, crumb);
 }
 
-typedef struct { VkDeviceAddress trec, mvo, mto, map; uint32_t has_task, output_layout; } MeshPush;
+typedef struct { VkDeviceAddress trec, mvo, mto, map; uint32_t has_task, output_layout; VkDeviceAddress scratch; } MeshPush;
 
 // A mesh draw as compute: its programs, scratch and draw arguments, between its compute passes and its draw.
 typedef struct {
@@ -495,10 +515,25 @@ typedef struct {
     VkBuffer vb, ib, ab;
     VkDeviceAddress aa;
     MeshPush pc;
+    uint32_t vertices;     // of a mesh workgroup
+    uint32_t scratch;      // words it gathers them in, 0: in shared memory (an older prepared program)
+    uint32_t cap;          // its pool's mesh workgroups, 0: buffers of its own
+    VkDeviceAddress pool;  // the pool's counter
 } MeshCs;
 
-// Programs, pipelines and scratch for d with the state ex. 0: skipped, the reason logged.
-static int mesh_cs_prepare(VkExec *ex, const p_draw_mesh *d, MeshCs *m) {
+// Room for groups mesh workgroups' vertices and triangles, and what they gather them in. 0: no memory.
+static int mesh_cs_output(VkExec *ex, MeshCs *m, uint64_t groups) {
+    VkBuffer sb;
+    VkDeviceSize so;
+    m->size = (VkDeviceSize)groups * m->vertices * m->stride;
+    return (!m->scratch || vk_mesh_cs_alloc(ex->fence, groups * m->scratch * 4, &sb, &so, &m->pc.scratch)) &&
+           vk_mesh_cs_alloc(ex->fence, m->size, &m->vb, &m->vo, &m->pc.mvo) &&
+           vk_mesh_cs_alloc(ex->fence, groups * m->prims * 12, &m->ib, &m->io, &m->pc.mto);
+}
+
+// Programs, pipelines and scratch for d with the state ex. 0: skipped, the reason logged. pooled: a draw whose programs can
+// share their output gets none yet (m->cap UINT32_MAX, mesh_pools).
+static int mesh_cs_prepare(VkExec *ex, const p_draw_mesh *d, MeshCs *m, int pooled) {
     if (d->count <= 0) return 0;
     int present;
     const GfxShader *msh = NULL, *first = mesh_stages(ex, &msh, &present);
@@ -514,14 +549,14 @@ static int mesh_cs_prepare(VkExec *ex, const p_draw_mesh *d, MeshCs *m) {
     m->groups = task ? (uint32_t)d->count * MESH_CS_PER_TASK : (uint32_t)d->count;
     GfxMeshOutput out = gfx_shader_mesh_output(mesh);
     m->prims = out.primitives, m->nidx = (uint64_t)m->groups * out.primitives * 3;
-    m->stride = out.vertex_words * 4, m->size = (VkDeviceSize)m->groups * out.vertices * m->stride;
-    m->pc.has_task = task != NULL, m->pc.output_layout = out.version;
+    m->stride = out.vertex_words * 4, m->vertices = out.vertices, m->scratch = out.scratch_words;
+    if (pooled && task && out.version >= 2) m->cap = UINT32_MAX;
+    m->pc.has_task = task != NULL, m->pc.output_layout = out.version ? 1 : 0;
     VkBuffer tb, mb;
     VkDeviceSize to, mo;
-    if (!vk_mesh_cs_alloc(ex->fence, task ? (VkDeviceSize)d->count * MESH_CS_TASK_REC * 4 : 256, &tb, &to, &m->pc.trec) ||
-        !vk_mesh_cs_alloc(ex->fence, m->size, &m->vb, &m->vo, &m->pc.mvo) ||
-        !vk_mesh_cs_alloc(ex->fence, m->nidx * 4, &m->ib, &m->io, &m->pc.mto) ||
-        !vk_mesh_cs_alloc(ex->fence, (VkDeviceSize)m->groups * 4, &mb, &mo, &m->pc.map) ||
+    if (!vk_mesh_cs_alloc(ex->fence, (VkDeviceSize)(task ? d->count : 1) * MESH_CS_TASK_REC * 4, &tb, &to, &m->pc.trec) ||
+        (!m->cap && !mesh_cs_output(ex, m, m->groups)) ||
+        !vk_mesh_cs_alloc(ex->fence, ((VkDeviceSize)m->groups + 1) * 4, &mb, &mo, &m->pc.map) ||
         (task && !vk_mesh_cs_alloc(ex->fence, 32, &m->ab, &m->ao, &m->aa)))
         return warn_once(W_PIPELINE, "no device memory for a task/mesh draw as compute: skipped"), 0;
     if (vk_guard_on()) {
@@ -545,7 +580,8 @@ static void mesh_cs_task(VkExec *ex, const MeshCs *m) {
 static void mesh_cs_compact(VkExec *ex, const MeshCs *m) {
     VkPipelineLayout cl;
     VkPipeline cp = vk_mesh_cs_compact_pipeline(&cl);
-    struct { VkDeviceAddress trec, map, args; uint32_t tasks, prims; } cpc = {m->pc.trec, m->pc.map, m->aa, (uint32_t)m->d->count, m->prims};
+    struct { VkDeviceAddress trec, map, args; uint32_t tasks, prims; VkDeviceAddress pool; uint32_t cap, pad; } cpc = {
+        m->pc.trec, m->pc.map, m->aa, (uint32_t)m->d->count, m->prims, m->pool, m->cap, 0};
     bind_pipeline(ex, VK_PIPELINE_BIND_POINT_COMPUTE, cp);
     vkCmdPushConstants(ex->cb, cl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof cpc, &cpc);
     mesh_dispatch(ex, NULL, 1, VK_NULL_HANDLE, 0);
@@ -631,6 +667,34 @@ static void mesh_ahead_back(VkExec *ex, const VkExec *w) {   // what recording w
     ex->recorded = w->recorded, ex->views = w->views, ex->nviews = w->nviews, ex->cap_views = w->cap_views;
 }
 
+// The output of the batch's draws without one yet: a pool for those of each mesh program (vk_mesh_cs_pool), or their own.
+static void mesh_pools(VkExec *ex) {
+    for (int k = 0; k < MA.n; k++) {
+        MeshCs *m = &MA.m[k];
+        if (!MA.ok[k] || m->cap != UINT32_MAX) continue;
+        uint64_t groups = 0;
+        for (int j = k; j < MA.n; j++)
+            if (MA.ok[j] && MA.m[j].cap == UINT32_MAX && MA.m[j].mcs == m->mcs) groups += MA.m[j].groups;
+        VkBuffer cb;
+        VkDeviceSize co;
+        const uint32_t cap = vk_mesh_cs_pool(ex->fence, groups, &cb, &co, &m->pool);
+        const int ok = !cap || mesh_cs_output(ex, m, cap);
+        if (cap && ok) vkCmdFillBuffer(ex->cb, cb, co, 4, 0), ex->recorded++;
+        const MeshCs p = *m;
+        for (int j = k; j < MA.n; j++) {
+            MeshCs *o = &MA.m[j];
+            if (!MA.ok[j] || o->cap != UINT32_MAX || o->mcs != p.mcs) continue;
+            o->cap = cap;
+            if (!cap) MA.ok[j] = (uint8_t)mesh_cs_output(ex, o, o->groups);
+            else if (!ok) MA.ok[j] = 0;
+            else {
+                o->vb = p.vb, o->vo = p.vo, o->size = p.size, o->ib = p.ib, o->io = p.io, o->pool = p.pool;
+                o->pc.mvo = p.pc.mvo, o->pc.mto = p.pc.mto, o->pc.scratch = p.pc.scratch, o->pc.output_layout = 2;
+            }
+        }
+    }
+}
+
 static void mesh_ahead(VkExec *ex, const p_draw_mesh *first) {
     static _Thread_local VkExec *w;
     if (!w && !(w = malloc(sizeof *w))) rt_fatal("vk: out of memory (MKW_MESH_AHEAD)");
@@ -645,11 +709,12 @@ static void mesh_ahead(VkExec *ex, const p_draw_mesh *first) {
     for (const p_draw_mesh *d = first; d && MA.n < MESH_AHEAD_MAX; d = mesh_ahead_next(w, &h)) {
         int k = MA.n++;
         MA.m[k].d = d;
-        if (!(MA.ok[k] = (uint8_t)mesh_cs_prepare(w, d, &MA.m[k])) || !MA.m[k].tcs) continue;
+        if (!(MA.ok[k] = (uint8_t)mesh_cs_prepare(w, d, &MA.m[k], 1)) || !MA.m[k].tcs) continue;
         mesh_cs_task(w, &MA.m[k]), tasks++;
     }
     mesh_ahead_back(ex, w);
     if (tasks) {
+        mesh_pools(ex);
         vk_exec_barrier(ex);
         for (int k = 0; k < MA.n; k++)
             if (MA.ok[k] && MA.m[k].tcs) mesh_cs_compact(ex, &MA.m[k]);
@@ -674,7 +739,7 @@ static void op_draw_mesh_cs(VkExec *ex, const p_draw_mesh *d) {
         return;
     }
     MeshCs m;
-    if (!mesh_cs_prepare(ex, d, &m)) return;
+    if (!mesh_cs_prepare(ex, d, &m, 0)) return;
     cb_res(ex);
     dummies_init();
     dispatch_barrier(ex);   // ends the pass; earlier writes are visible to the passes

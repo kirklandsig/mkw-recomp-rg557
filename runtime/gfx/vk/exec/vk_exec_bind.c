@@ -141,6 +141,7 @@ static int bind_range(VkExec *ex, uint64_t addr, uint64_t size, uint64_t align, 
     if (n > max) n = max;
     if (!n) return 0;
     if (sp.offset % align == 0) {
+        if (size) vk_mem_cpu_clean(addr, n);   // a storage buffer only read: ssbo_info
         VK_MEM_USE(sp);
         *out = (VkDescriptorBufferInfo){sp.buffer, sp.offset, n};
         if (written) vk_mem_gpu_wrote(&sp, n), vk_usnap_drop(addr, n);
@@ -409,10 +410,15 @@ static VkDescriptorBufferInfo ssbo_info(VkExec *ex, int st, const GfxShaderRes *
         // to the size in c0 (the HUD's text VS reads 64-byte glyph records, one per instance, from a binding of 0x100
         // bytes: past the fourth they read zero).
         uint64_t size = written && b->size ? b->size + lead : 0;
-        // MKW_USNAP_SSBO: a small buffer the shader only reads, from the submission's snapshot (vk_usnap.c)
-        if (!written && !ubo && b == &ex->ssbo[st][slot] && b->size && b->size <= vk_usnap_ssbo_max() &&
-            vk_usnap_find_buf(b->addr - lead, b->size + lead, align, &bi))
-            return bi;
+        // From the submission's snapshot (vk_usnap.c) when the shader only reads it: a small storage buffer (MKW_USNAP_SSBO), and
+        // a uniform block, which the snapshot always has. Read in place, the culling dispatches took the next frame's
+        // constants with MKW_FENCE_EARLY (125 bindings a frame of a race, 29/12/2026).
+        if (!written && b->size) {
+            const uint64_t at = b->addr - lead, n = b->size + lead;
+            if (ubo ? vk_usnap_find(at, n, align, &bi) : b->size <= vk_usnap_ssbo_max() && vk_usnap_find_buf(at, n, align, &bi))
+                return bi;
+            vk_mem_in_place(b->addr, b->size);
+        }
         if (ex->eye && b->size && (ubo || (!written && vk_st_holds(b->addr, b->size))) &&   // 3D
             vk_usnap_find(b->addr - lead, b->size + lead, align, &bi))
             return bi;

@@ -765,6 +765,7 @@ static void copy_b2b(VkExec *ex, const p_copy_b2b *p) {
         }
         uint64_t n = left < s.avail ? left : s.avail;
         if (n > d.avail) n = d.avail;
+        vk_mem_cpu_clean(src, n), vk_mem_cpu_clean(dst, n);   // dst: no line of it may be written out over the copy
         VK_MEM_PICK(s);
         VK_MEM_PICK(d);
         if (s.buffer == d.buffer && s.offset < d.offset + n && d.offset < s.offset + n) {
@@ -806,6 +807,7 @@ static void clear_buf(VkExec *ex, const p_clear_buf *p) {
         uint64_t n = left < d.avail ? left : d.avail & ~3ull;
         if (!n) break;
         if (!started) vk_exec_pass_end(ex), vk_exec_barrier(ex), started = 1;
+        vk_mem_cpu_clean(dst, n);
         VK_MEM_PICK(d);
         vkCmdFillBuffer(ex->cb, d.buffer, d.offset, n, p->value);
         vk_mem_gpu_wrote(&d, n);

@@ -364,6 +364,7 @@ typedef struct {
     VkPhysicalDeviceVulkan13Features f13;
     VkPhysicalDeviceDepthClipControlFeaturesEXT clip;
     VkPhysicalDeviceCustomBorderColorFeaturesEXT cbc;
+    VkPhysicalDeviceImageCompressionControlFeaturesEXT icc;
     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds;
     VkPhysicalDeviceExtendedDynamicState2FeaturesEXT eds2;
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3;
@@ -562,6 +563,9 @@ static int create_device(void) {
     } else {
         rt_log("vk: no VK_EXT_external_memory_host: a pool whose shadow does not fit cannot be imported");
     }
+    // Fixed-rate compression of what has no compressed format here (vk_tex_image.c pack_unpacked).
+    OPTIONAL_EXT(has_compression_control, VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME, icc,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_COMPRESSION_CONTROL_FEATURES_EXT);
     // maintenance6 for uncompressed views over every layer of a BC image (vk_astc.c direct store).
     OPTIONAL_EXT(has_maint6, VK_KHR_MAINTENANCE_6_EXTENSION_NAME, m6, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES_KHR);
     if (has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) { g_vk.has_memory_budget = 1; ext[n_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME; }
@@ -719,6 +723,7 @@ static int create_device(void) {
     if (g_vk.has_anti_lag && !c->antilag.antiLag) g_vk.has_anti_lag = 0;
     if (g_vk.has_memory_priority && !c->prio.memoryPriority) g_vk.has_memory_priority = 0;
     if (g_vk.has_maint6 && !c->m6.maintenance6) g_vk.has_maint6 = 0;
+    if (!c->icc.imageCompressionControl) g_vk.has_compression_control = 0;
     if (g_vk.has_maint6) {
         VkPhysicalDeviceMaintenance6PropertiesKHR m6p = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_PROPERTIES_KHR};
         VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &m6p};
@@ -871,7 +876,7 @@ static int create_device(void) {
                                           (g_vk.has_memory_priority ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT : 0),
                                  .pDeviceMemoryCallbacks = vk_headroom_callbacks()};
 #ifdef __ANDROID__
-    ai.preferredLargeHeapBlockSize = 64ull << 20;   // the GPU's memory is the system's: half-empty blocks of 256 MiB are felt
+    ai.preferredLargeHeapBlockSize = 16ull << 20;   // the GPU's memory is the system's: half-empty blocks are felt (0.6 GB of 64 MiB ones, 0.3 of 32)
 #endif
     static const VmaVulkanFunctions vf = {.vkAllocateMemory = timed_alloc};   // the rest from VMA's static imports
     ai.pVulkanFunctions = &vf;

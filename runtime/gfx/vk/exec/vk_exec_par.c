@@ -85,11 +85,11 @@ typedef struct {
     VkUsnapLog ulog;       // the uniform snapshot regions it bound from the copy and those it dropped
 } Chunk;
 
-typedef struct { VkCommandBuffer cb; uint64_t fence; } CbSlot;
 typedef struct {
     VkCommandPool pool;   // one per thread: a pool is used by one thread at a time
-    CbSlot *slot;
+    VkCbSlot *slot;
     int nslot, cslot;
+    uint32_t claims;      // vk_cb_release
 } ThreadCbs;
 
 // A submission left serial: a samples-passed report, reset or a conditional render (ops that must stay in order), under
@@ -435,7 +435,7 @@ static void chunk_add(const Pos *p, const VkExec *st) {
     c->pos = *p, c->ex = P.exbuf[P.nch], c->upd0 = P.nupd, c->cond0 = P.ncond, c->cb = VK_NULL_HANDLE, c->drops = 0;
     c->ns = 0, c->pred0 = P.cost_run;
     c->dimg0 = P.dimg_over || (P.depth_off && P.nch) ? -1 : P.ndimg;
-    c->done.n = 0, c->ulog.nhit = c->ulog.nhpos = 0;
+    c->done.n = 0, c->ulog.nhit = 0;
     memset(&c->counters, 0, sizeof c->counters);
     *c->ex = *st;
     if (P.nch == 1) P.ch0_draws += (uint64_t)(P.wdraws - (P.head_at > 0 ? P.head_at : 0));
@@ -1014,7 +1014,8 @@ static VkCommandBuffer chunk_cb(int t, uint64_t fence) {
     }
     uint64_t gpu = 0;
     vkGetSemaphoreCounterValue(c->device, c->timeline, &gpu);
-    CbSlot *s = NULL;
+    VkCbSlot *s = NULL;
+    vk_cb_release(tc->pool, tc->slot, tc->nslot, gpu, &tc->claims);
     for (int i = 0; i < tc->nslot && !s; i++)
         if (tc->slot[i].fence <= gpu) s = &tc->slot[i];
     if (!s) {
@@ -1077,7 +1078,7 @@ static void chunk_record(int k, int t, int again) {
     vk_mem_recording(P.fence);
     vk_completion_defer(&c->done);
     vk_exec_frame_cur = &c->counters;
-    c->ulog.nhit = c->ulog.nhpos = 0;
+    c->ulog.nhit = 0;
     vk_usnap_log(&c->ulog);
     vk_exec_xfer_again(again);
     vk_exec_chunk_begin(ex, P.dimg, c->dimg0);
@@ -1342,17 +1343,12 @@ static void setup(void) {
            P.threads, P.mode == 2 ? ", in the B blocks" : "");
 }
 
-// A chunk that bound a uniform snapshot copy at a position after a GPU write into that region (made by an earlier
-// chunk that recorded later) has to bind guest memory there: the chunk records again, now that every drop position
-// is known. Its first command buffer is ended and left unsubmitted; its callbacks stay queued (they free what it used).
-static int wrong_hits(const Chunk *c) {
-    for (int i = 0; i < c->ulog.nhit; i++)
-        if (vk_usnap_drop_at(c->ulog.hit[i]) <= (uint64_t)(uint32_t)c->ulog.hpos[i]) return 1;
-    return 0;
-}
-
-// Chunks from the next unsent one while they are ready, then sent together; wait: until every chunk is sent. A chunk's
-// wrong_hits is known once the chunks up to it are recorded: a drop is kept at its lowest position (vk_usnap_drop),
+// Chunks from the next unsent one while they are ready, then sent together; wait: until every chunk is sent.
+//
+// A chunk that bound a uniform snapshot copy at a position after a GPU write of the same bytes (made by an earlier chunk
+// that recorded later) has to bind guest memory there: the chunk records again, now that every drop position is known. Its
+// first command buffer is ended and left unsubmitted; its callbacks stay queued (they free what it used). A chunk's
+// vk_usnap_wrong is known once the chunks up to it are recorded: a drop is kept at its lowest position (vk_usnap_drop),
 // and later chunks only drop at positions after its own.
 // Only the chunks handed out (P.avail): during a pipelined walk, the later ones are not planned yet.
 static void send_ready(int wait) {
@@ -1369,7 +1365,7 @@ static void send_ready(int wait) {
             }
             Chunk *c = &P.ch[k];
             // the first recording was ended by its thread (chunk_record); the second is on this thread's pool
-            if (vk_usnap_regions() && wrong_hits(c)) chunk_record(k, 0, 1), P.n_again++;
+            if (vk_usnap_wrong(&c->ulog)) chunk_record(k, 0, 1), P.n_again++;
             vk_exec_frame_add(&c->counters);
             for (int i = 0; i < c->done.n; i++) vk_completion_add(c->done.e[i].fence, c->done.e[i].fn, c->done.e[i].arg);
             if (c->drops && k < P.nch - 1) P.drops_early += c->drops;

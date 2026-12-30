@@ -187,7 +187,8 @@ static void buffers(StBuilder *b, StLines *v) {
         "#extension GL_EXT_buffer_reference : require",
         "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require",
         "layout(buffer_reference, std430, buffer_reference_align = 4) buffer U32s { uint d[]; };",
-        "layout(push_constant) uniform MeshPass { U32s trec, mvo, mto, map; uint has_task, output_layout; } mp;",
+        "layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer Scratch { uint d[]; };",
+        "layout(push_constant) uniform MeshPass { U32s trec, mvo, mto, map; uint has_task, output_layout; Scratch scratch; } mp;",
         "#define trec mp.trec",
         "#define mvo mp.mvo",
         "#define mto mp.mto",
@@ -207,6 +208,8 @@ static unsigned mask_count(const uint32_t *m, unsigned below) {
         n += (unsigned)mask_bit(m, k);
     return n;
 }
+/* The words a workgroup of the compute form gathers its output in: mv, mib, mprims (head.py mesh_output_cs) */
+unsigned st_mesh_scratch(const StMeshOutput *out) { return out->words + 3 * out->primitives + 1; }
 /* head.py fill */
 static const char *mesh_fill(StBuilder *b, const char *text, const char *write, StLines *store, const char *count,
                              unsigned verts, unsigned threads, const StMeshOutput *out) {
@@ -215,7 +218,8 @@ static const char *mesh_fill(StBuilder *b, const char *text, const char *write, 
     } fill[] = {{"@WRITE@", write},                    {"@STORE@", st_join(b->c, store, "\n")},
                 {"@COUNT@", count},                    {"@VERTS@", F("%u", verts)},
                 {"@THREADS@", F("%u", threads)},       {"@OUTVERTS@", F("%u", out->vertices)},
-                {"@PRIMS@", F("%u", out->primitives)}, {"@STRIDE@", F("%u", out->stride)}};
+                {"@PRIMS@", F("%u", out->primitives)}, {"@STRIDE@", F("%u", out->stride)},
+                {"@SCRATCH@", F("%u", st_mesh_scratch(out))}};
     for (size_t k = 0; k < sizeof(fill) / sizeof(*fill); k++)
         text = st_replace(b->c, text, fill[k].name, fill[k].value);
     return text;
@@ -291,21 +295,36 @@ StLines st_wrap_head(StBuilder *b, StLines head, int compute, const StMeshOutput
     }
     st_line(b->c, &out, "layout(local_size_x = 32) in;");
     if (b->task) {
-        st_line(b->c, &out, compute ? "shared uint tp[1024];" : "taskPayloadSharedEXT uint tp[1024];");
-        st_line(b->c, &out, "shared uint task_count;");
-        st_line(b->c, &out, "#define WG_INDEX gl_WorkGroupID.x");
-        if (compute)
+        if (compute) {
+            st_line(b->c, &out, "#define WG_INDEX gl_WorkGroupID.x");
             buffers(b, &out);
+            st_line(b->c, &out, "Scratch tpr;");
+            st_line(b->c, &out, "#define tp tpr.d");
+            st_line(b->c, &out, "#define task_count tpr.d[1024u]");
+        } else {
+            st_line(b->c, &out, "taskPayloadSharedEXT uint tp[1024];");
+            st_line(b->c, &out, "shared uint task_count;");
+            st_line(b->c, &out, "#define WG_INDEX gl_WorkGroupID.x");
+        }
     } else if (compute) {
         st_line(b->c, &out, F("const uint MESH_PRIMS = %uu;", mesh ? mesh->primitives : 64u));
         st_line(b->c, &out, F("const uint MV_WORDS = %uu;", mesh ? mesh->words : 2176u));
         st_line(b->c, &out, "#define HAS_TASK (mp.has_task != 0u)");
-        st_line(b->c, &out, "#define WG_INDEX (HAS_TASK ? mmap.d[gl_WorkGroupID.x] & 31u : gl_WorkGroupID.x)");
-        st_line(b->c, &out, "shared uint tp[1024];");
-        st_line(b->c, &out, "shared uint mv[MV_WORDS];");
-        st_line(b->c, &out, "shared uint mib[MESH_PRIMS * 3u];");
-        st_line(b->c, &out, "shared uint mprims;");
+        st_line(b->c, &out, "#define POOLED (mp.output_layout >> 1u)");
+        st_line(b->c, &out, "#define WG_INDEX (HAS_TASK ? mmap.d[gl_WorkGroupID.x + POOLED] & 31u : gl_WorkGroupID.x)");
         buffers(b, &out);
+        if (mesh) {
+            st_line(b->c, &out, "Scratch mvr, mbr;");
+            st_line(b->c, &out, "#define mv mvr.d");
+            st_line(b->c, &out, "#define mib mbr.d");
+            st_line(b->c, &out, "#define mprims mbr.d[MESH_PRIMS * 3u]");
+        } else {
+            st_line(b->c, &out, "shared uint mv[MV_WORDS];");
+            st_line(b->c, &out, "shared uint mib[MESH_PRIMS * 3u];");
+            st_line(b->c, &out, "shared uint mprims;");
+        }
+        st_line(b->c, &out, "U32s tpr;");
+        st_line(b->c, &out, "#define tp tpr.d");
     } else {
         st_line(b->c, &out,
                 F("layout(triangles, max_vertices = %u, max_primitives = %u) out;", mesh ? mesh->vertices : 32u,

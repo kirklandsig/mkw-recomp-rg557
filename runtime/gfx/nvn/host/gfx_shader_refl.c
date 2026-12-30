@@ -259,7 +259,7 @@ void gfx_shader_reflect(GfxShader *s) {
     if (s->mesh_kind == GFX_MESH_MESH) {
         GfxMeshOutput m = {.version = 1};
         json_str(js, js + strlen(js), "mesh_output", t, sizeof t);
-        if (sscanf(t, "%u,%u,%u", &m.vertices, &m.primitives, &m.vertex_words) == 3 &&
+        if (sscanf(t, "%u,%u,%u,%u,%u", &m.vertices, &m.primitives, &m.vertex_words, &m.version, &m.scratch_words) >= 3 &&
             m.vertices && m.vertices <= 768 && m.primitives && m.primitives <= 256 &&
             m.vertex_words >= 4 && m.vertex_words <= MESH_CS_VWORDS && !(m.vertex_words % 4))
             s->mesh_output = m;

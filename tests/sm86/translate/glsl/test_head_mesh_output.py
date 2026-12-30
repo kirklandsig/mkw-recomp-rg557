@@ -28,7 +28,9 @@ def test_mesh_vertex_and_primitive_tiles(tmp_path):
     sph = [0] * 20
     sph[13], sph[14] = 0xF000, 2  # position and vertex generic 4.y
     _, tail, layout = mesh_output_cs(["#version 460"], tuple(sph), ctl, primitive)
-    assert layout == "219,73,24"
+    words = int(tail.split("uint64_t(g) * ")[1].split("ul")[0])
+    assert layout == f"219,73,24,2,{words}"
+    assert words > 3 * 73 + 1
     # Execute the generated gather. Each tile contains 32 lanes of each active component.
     # Vertex 65 lives in the third tile. Primitive 34 lives in the second tile after all three vertex tiles.
     cc = shutil.which("clang++") or shutil.which("c++")

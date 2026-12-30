@@ -8,6 +8,17 @@ from program import Insn
 from glsl.common import PT, RZ, URZ, Unsupported, multi_load, pred, reg
 
 
+def fixed_xor(lane: str, c: str) -> bool:
+    """SHFL.BFLY with immediates whose partner lane is always in range: subgroupShuffleXor, the same lanes. Mali gives every
+    subgroupShuffle 128 bytes of each thread's stack: 48 of them in one program made the driver take 168 MiB, and
+    1.3 MiB as subgroupShuffleXor (Mali-G615, r44p1, 29/12/2026)."""
+    if not (lane.startswith("0x") and c.startswith("0x")):
+        return False
+    x, clamp = int(lane.rstrip("u"), 16), int(c.rstrip("u"), 16)
+    limit = ~(clamp >> 8) & 31
+    return x & ~limit == 0 and clamp & limit == limit
+
+
 class ThreadOps:
     def fswzadd(self, i: Insn) -> str:
         """FSWZADD Rd, Ra, Rc, mask: per quad lane, Ra * {1,1,-1,0}[k] + Rc * {1,-1,1,1}[k] with k the lane's 2 bits
@@ -120,10 +131,14 @@ class ThreadOps:
         mode = {"IDX": 0, "UP": 1, "DOWN": 2, "BFLY": 3}.get(i.sym("shflmd"))
         if mode is None:
             raise Unsupported(f"SHFL.{i.sym('shflmd')}")
-        self.uses_subgroup = self.uses_shfl = True
+        self.uses_subgroup = True
         pu, n = i.v("Pu"), i.v("Rd")
-        call = f"shfl({self.src_u(i, 'a')}, {self.src_u(i, 'b')}, {self.src_u(i, 'c')}, {mode}u, sok)"
-        out = [f"uint sr = {call};"]
+        v, lane, c = (self.src_u(i, k) for k in "abc")
+        if mode == 3 and fixed_xor(lane, c):
+            out = [f"uint sr = subgroupShuffleXor({v}, {lane});"] + ["sok = true;"] * (pu != PT)
+        else:
+            self.uses_shfl = True
+            out = [f"uint sr = shfl({v}, {lane}, {c}, {mode}u, sok);"]
         if n != RZ:
             self.regs.add(n)
             out.append(f"r{n} = sr;")

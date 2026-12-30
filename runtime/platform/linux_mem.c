@@ -114,13 +114,38 @@ void ps_set(uint64_t addr, uint64_t n, uint8_t v) {   // linux_int.h
 // frame are written and asked for. A page that keeps faulting (WF_HEAT times) stays writable and is reported as written
 // for the next WF_HOT_N queries over it: the copy of 4 KiB its reader makes in vain costs a tenth of a fault. The signal
 // comes to wf_signal before any other handler of the process (Android's runtime puts its own in front of sigaction's).
-enum { WF_NEW, WF_CLEAN, WF_WRITTEN, WF_HOT };   // from WF_HOT on: hot, with that many queries left
+// WF_KEPT: protected again before a query has told of its write (plat_ww_guard).
+enum { WF_NEW, WF_CLEAN, WF_WRITTEN, WF_HOT, WF_KEPT = 255 };   // from WF_HOT on: hot, with that many queries left
 #define WF_HEAT 3
 #define WF_HOT_N 48
-static int wf_on, wf_live, wf_held;   // wf_live: its signal handler is in place
+static int wf_on, wf_live;   // wf_live: its signal handler is in place
 static uint8_t *wf_state, *wf_heat;   // a WF_* and the faults taken, per guest page
-static PlatMutex wf_lock = PLAT_MUTEX_INIT;   // exclusive: a query protecting; shared: a fault, or another writer's notice
+static PlatMutex wf_lock = PLAT_MUTEX_INIT;   // exclusive: a query protecting, wf_exclusive; shared: a fault, or another writer's notice
 static uint64_t wf_faults;
+// wf_lock: the ranges the kernel is writing (plat_ww_hold), which nothing protects; wf_held_lost: more than fit, none is
+// protected meanwhile. Only these: with every page left open during any file read, a course streaming in left the
+// scenery's buffers open for the game to write under the GPU (gfx/vk/mem/vk_mem_inplace.c).
+#define WF_HELD 64
+static struct { uint64_t lo, hi; } wf_held[WF_HELD];
+static int wf_nheld, wf_held_lost;
+static int wf_holds(uint64_t lo, uint64_t hi) {
+    if (wf_held_lost) return 1;
+    for (int i = 0; i < wf_nheld; i++)
+        if (lo < wf_held[i].hi && hi > wf_held[i].lo) return 1;
+    return 0;
+}
+static int wf_held_page(uint64_t i) { return wf_holds(i * PG, (i + 1) * PG); }
+static void (*wf_before)(uint64_t addr);   // plat_ww_before
+
+static int wf_shut(uint64_t i) {   // page i is protected
+    const uint8_t s = __atomic_load_n(&wf_state[i], __ATOMIC_ACQUIRE);
+    return s == WF_CLEAN || s == WF_KEPT;
+}
+static int wf_all_clean(uint64_t i) {   // eight pages from i on
+    uint64_t w;
+    memcpy(&w, wf_state + i, 8);
+    return w == 0x0101010101010101ull;
+}
 
 typedef struct { void *fn; unsigned long flags; void *restorer; uint64_t mask; } KernelSigaction;
 static KernelSigaction wf_next;   // the handler that was the kernel's until now
@@ -129,8 +154,53 @@ static int wf_protect(uint64_t addr, uint64_t n, int on) {
     return !mprotect((void *)(uintptr_t)addr, n, on ? PROT_READ : PROT_READ | PROT_WRITE);
 }
 
+// A dma-buf's pages (linux_share.c) come as a mapping the kernel never joins again once a protection has cut it: each page
+// that ever faulted stayed one of the 65,530 a process may have, 58,000 of them after three minutes of a race. So every
+// WF_CUTS changes in a window of WF_WIN pages its runs are mapped again, each as one.
+#define WF_WIN 64ull
+#define WF_CUTS 16
+static uint8_t *wf_cuts;   // per window: changes since then
+
+static int wf_in_run(uint64_t k, const uint8_t *v, int shut) {   // page k is the shared page v and (not) protected
+    return pstate[k] == PS_RW && wf_shut(k) == shut && plat_mem_shared_at(k * PG) == v;
+}
+
+static void wf_mend(uint64_t from, uint64_t to) {   // the windows of the pages [from, to). wf_lock exclusive
+    for (uint64_t w = from / WF_WIN; w <= (to - 1) / WF_WIN; w++) {
+        const uint64_t first = w * WF_WIN, end = first + WF_WIN;
+        if (!plat_mem_shared_at((from > first ? from : first) * PG) || __atomic_add_fetch(&wf_cuts[w], 1, __ATOMIC_RELAXED) < WF_CUTS) continue;
+        for (uint64_t i = first, k; i < end; i = k) {
+            const int shut = wf_shut(i);
+            const uint8_t *v = plat_mem_shared_at(i * PG);
+            for (k = i + 1; v && pstate[i] == PS_RW && k < end && wf_in_run(k, v + (k - i) * PG, shut);) k++;
+            if (k > i + 1) share_remap(i * PG, (k - i) * PG, shut ? PROT_READ : PROT_READ | PROT_WRITE);
+        }
+        __atomic_store_n(&wf_cuts[w], 0, __ATOMIC_RELAXED);
+    }
+}
+
+// The shared page at a opened with the open ones beside it in its window, which only an exclusive holder of wf_lock closes.
+static int wf_open_run(uint64_t a) {   // 0: not done
+    const uint64_t i = a / PG, first = i / WF_WIN * WF_WIN;
+    const uint8_t *v = plat_mem_shared_at(a);
+    uint64_t lo = i, hi = i + 1;
+    while (lo > first && wf_in_run(lo - 1, v - (i - lo + 1) * PG, 0)) lo--;
+    while (hi < first + WF_WIN && wf_in_run(hi, v + (hi - i) * PG, 0)) hi++;
+    return hi - lo > 1 && share_remap(lo * PG, (hi - lo) * PG, PROT_READ | PROT_WRITE);
+}
+
 // Opens the page at a. The process may have no mapping left to split (vm.max_map_count): a wider piece then.
 static int wf_open_page(uint64_t a) {
+    if (plat_mem_shared_at(a)) {
+        uint8_t *cuts = &wf_cuts[a / PG / WF_WIN];
+        if (__atomic_load_n(cuts, __ATOMIC_RELAXED) < WF_CUTS - 1) {
+            __atomic_add_fetch(cuts, 1, __ATOMIC_RELAXED);
+        } else if (wf_open_run(a)) {
+            __atomic_store_n(cuts, WF_CUTS / 2, __ATOMIC_RELAXED);   // the next ones each on its own again
+            __atomic_store_n(&wf_state[a / PG], WF_WRITTEN, __ATOMIC_RELEASE);
+            return 1;
+        }
+    }
     for (uint64_t n = PG; n <= 1ull << 30; n *= 16) {
         const uint64_t lo = a & ~(n - 1);
         uint64_t x = a, y = a + PG;
@@ -138,7 +208,7 @@ static int wf_open_page(uint64_t a) {
         while (y < lo + n && pstate[y / PG] == PS_RW) y += PG;
         if (!wf_protect(x, y - x, 0)) continue;
         for (uint64_t i = x / PG; i < y / PG; i++)
-            if (wf_state[i] == WF_CLEAN) __atomic_store_n(&wf_state[i], WF_WRITTEN, __ATOMIC_RELEASE);
+            if (wf_shut(i)) __atomic_store_n(&wf_state[i], WF_WRITTEN, __ATOMIC_RELEASE);
         return 1;
     }
     return 0;
@@ -146,17 +216,19 @@ static int wf_open_page(uint64_t a) {
 
 static int wf_fault(uint64_t a) {   // 1: a page of ours, writable now
     static _Thread_local uint64_t last, times;
-    if (!wf_on || a >= PS_LIMIT || pstate[a / PG] != PS_RW) return 0;
-    a &= ~(PG - 1);
+    const uint64_t i = a / PG;
+    if (!wf_on || a >= PS_LIMIT || pstate[i] != PS_RW) return 0;
+    a = i * PG;
     times = a == last ? times + 1 : 0, last = a;
     if (times > 100000) return 0;   // not a matter of ours after all
-    uint8_t *st = &wf_state[a / PG];
-    if (__atomic_load_n(st, __ATOMIC_ACQUIRE) != WF_CLEAN) return 1;   // another thread's fault opened it
+    if (!wf_shut(i)) return 1;   // another thread's fault opened it
+    void (*before)(uint64_t) = __atomic_load_n(&wf_before, __ATOMIC_ACQUIRE);
+    if (before) before(a);
     plat_mutex_lock_shared(&wf_lock);
     int ok = 1;
-    if (__atomic_load_n(st, __ATOMIC_ACQUIRE) == WF_CLEAN) {
+    if (wf_shut(i) && pstate[i] == PS_RW) {   // not RW: being shared or trapped since, whose handler is next
         ok = wf_open_page(a);
-        if (ok && ++wf_heat[a / PG] >= WF_HEAT) __atomic_store_n(st, WF_HOT + WF_HOT_N, __ATOMIC_RELEASE);
+        if (ok && ++wf_heat[i] >= WF_HEAT) __atomic_store_n(&wf_state[i], WF_HOT + WF_HOT_N, __ATOMIC_RELEASE);
     }
     plat_mutex_unlock_shared(&wf_lock);
     __atomic_fetch_add(&wf_faults, 1, __ATOMIC_RELAXED);
@@ -174,9 +246,9 @@ static void wf_signal(int sig, siginfo_t *si, void *uc) {
 
 static void wf_start(void) {
     void *p = kernel_page_size() != PG ? MAP_FAILED
-                                       : mmap(NULL, 2 * PS_LIMIT / PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+                                       : mmap(NULL, 2 * PS_LIMIT / PG + PS_LIMIT / PG / WF_WIN, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) return;
-    wf_state = p, wf_heat = wf_state + PS_LIMIT / PG, wf_on = 1;
+    wf_state = p, wf_heat = wf_state + PS_LIMIT / PG, wf_cuts = wf_heat + PS_LIMIT / PG, wf_on = 1;
 }
 
 // After every other handler of SIGSEGV is in place (guest_native.c gn_install).
@@ -192,38 +264,88 @@ uint64_t plat_ww_nfaults(void) { return __atomic_load_n(&wf_faults, __ATOMIC_REL
 
 void plat_ww_dirty(uint64_t addr, uint64_t n) {
     if (!wf_on || !n || addr >= PS_LIMIT) return;
-    const uint64_t end = addr + n < PS_LIMIT ? addr + n : PS_LIMIT;
-    for (uint64_t i = addr / PG, k; i <= (end - 1) / PG; i = k) {
+    const uint64_t first = addr / PG, end = ((addr + n < PS_LIMIT ? addr + n : PS_LIMIT) - 1) / PG + 1;
+    void (*before)(uint64_t) = __atomic_load_n(&wf_before, __ATOMIC_ACQUIRE);
+    for (uint64_t i = first; before && i < end; i++)   // each page: they may be read by different submissions
+        if (wf_shut(i)) before(i * PG);
+    for (uint64_t i = first, k; i < end; i = k) {
         k = i + 1;
-        if (__atomic_load_n(&wf_state[i], __ATOMIC_ACQUIRE) != WF_CLEAN) continue;
+        if (!wf_shut(i)) continue;
         plat_mutex_lock_shared(&wf_lock);
-        while (k <= (end - 1) / PG && wf_state[k] == WF_CLEAN && pstate[k] == pstate[i]) k++;
+        while (k < end && wf_shut(k) && pstate[k] == pstate[i]) k++;
         if (pstate[i] != PS_RW || wf_protect(i * PG, (k - i) * PG, 0)) memset(wf_state + i, WF_WRITTEN, k - i);
         plat_mutex_unlock_shared(&wf_lock);
     }
 }
 
-void plat_ww_hold(int on) {
+void plat_ww_before(void (*fn)(uint64_t addr)) { __atomic_store_n(&wf_before, fn, __ATOMIC_RELEASE); }
+
+void plat_ww_hold(uint64_t addr, uint64_t n, int on) {
     plat_mutex_lock(&wf_lock);
-    wf_held += on ? 1 : -1;
+    int i = 0;
+    while (i < wf_nheld && (wf_held[i].lo != addr || wf_held[i].hi != addr + n)) i++;
+    if (on && wf_nheld < WF_HELD) wf_held[wf_nheld].lo = addr, wf_held[wf_nheld++].hi = addr + n;
+    else if (on) wf_held_lost++;
+    else if (i < wf_nheld) wf_held[i] = wf_held[--wf_nheld];
+    else wf_held_lost--;
     plat_mutex_unlock(&wf_lock);
 }
+
+int plat_ww_held(uint64_t lo, uint64_t hi) {
+    plat_mutex_lock_shared(&wf_lock);
+    const int held = wf_holds(lo, hi);
+    plat_mutex_unlock_shared(&wf_lock);
+    return held;
+}
+
+void plat_ww_guard(uint64_t addr, uint64_t n) {
+    if (!wf_on || !n || addr + n > PS_LIMIT) return;
+    int locked = 0;
+    for (uint64_t i = addr / PG, end = (addr + n - 1) / PG + 1, k; i < end; i = k) {
+        k = i + 1;
+        if (!(i & 7) && i + 8 <= end && wf_all_clean(i)) { k = i + 8; continue; }
+        if (wf_shut(i) || pstate[i] < PS_NONE) continue;
+        if (!locked) {
+            plat_mutex_lock(&wf_lock), locked = 1;
+            k = i;   // its state may have changed
+            continue;
+        }
+        if (wf_held_page(i)) continue;
+        if (pstate[i] != PS_RW) {   // under a trap of memory.c, whose release then leaves it protected (wf_writable)
+            __atomic_store_n(&wf_state[i], WF_KEPT, __ATOMIC_RELEASE);
+            continue;
+        }
+        while (k < end && !wf_shut(k) && pstate[k] == PS_RW && !wf_held_page(k)) k++;
+        if (!wf_protect(i * PG, (k - i) * PG, 1)) continue;
+        memset(wf_state + i, WF_KEPT, k - i);
+        wf_mend(i, k);
+    }
+    if (locked) plat_mutex_unlock(&wf_lock);
+}
+
+int wf_exclusive(int hold) {
+    if (!wf_on) return 0;
+    if (hold) plat_mutex_lock(&wf_lock);
+    else plat_mutex_unlock(&wf_lock);
+    return 1;
+}
+void wf_protected(uint64_t addr, uint64_t n) { memset(wf_state + addr / PG, WF_CLEAN, (size_t)((n + PG - 1) / PG)); }
 
 static void wf_forget(uint64_t addr, uint64_t n) {   // pages given back, or mapped anew
     if (wf_on && addr < PS_LIMIT) memset(wf_state + addr / PG, WF_NEW, (size_t)((n + PG - 1) / PG));
 }
 
-// The game (or a trap of memory.c) makes [addr, addr + n) writable: not the pages this watch keeps protected.
+// The game (or a trap of memory.c) makes [addr, addr + n) writable: not the pages this watch keeps protected. Under
+// wf_exclusive.
 static int wf_writable(uint64_t addr, uint64_t n) {
     if (!wf_on || addr >= PS_LIMIT) return !mprotect((void *)(uintptr_t)addr, n, PROT_READ | PROT_WRITE);
     int ok = 1;
-    plat_mutex_lock(&wf_lock);
     for (uint64_t i = addr / PG, end = (addr + n + PG - 1) / PG, k; i < end; i = k) {
-        const int clean = wf_state[i] == WF_CLEAN;
-        for (k = i + 1; k < end && (wf_state[k] == WF_CLEAN) == clean;) k++;
-        ok &= !mprotect((void *)(uintptr_t)(i * PG), (k - i) * PG, clean ? PROT_READ : PROT_READ | PROT_WRITE);
+        const int shut = wf_shut(i);
+        for (k = i + 1; k < end && wf_shut(k) == shut;) k++;
+        ok &= !mprotect((void *)(uintptr_t)(i * PG), (k - i) * PG, shut ? PROT_READ : PROT_READ | PROT_WRITE);
     }
-    plat_mutex_unlock(&wf_lock);
+    if (n) wf_mend(addr / PG, (addr + n + PG - 1) / PG);
     return ok;
 }
 
@@ -233,11 +355,7 @@ uint64_t plat_ww_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t ma
     uint64_t got = 0, i = addr / PG, end = (addr + n + PG - 1) / PG;
     int locked = 0;
     while (i < end && got < max) {
-        if (!(i & 7) && i + 8 <= end) {
-            uint64_t w;
-            memcpy(&w, wf_state + i, 8);
-            if (w == 0x0101010101010101ull) { i += 8; continue; }
-        }
+        if (!(i & 7) && i + 8 <= end && wf_all_clean(i)) { i += 8; continue; }
         if (wf_state[i] == WF_CLEAN || pstate[i] < PS_NONE + PLAT_PROT_READ) { i++; continue; }
         if (reset && !locked) {
             plat_mutex_lock(&wf_lock), locked = 1;
@@ -245,17 +363,22 @@ uint64_t plat_ww_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t ma
         }
         if (wf_state[i] > WF_HOT) {
             pages[got++] = i * PG;
-            if (reset) wf_state[i]--;
+            if (reset) wf_state[i] = wf_state[i] == WF_KEPT ? WF_CLEAN : wf_state[i] - 1;
             i++;
             continue;
         }
         const uint8_t ps = pstate[i];
+        const int held = reset && wf_held_page(i);
         uint64_t k = i;
         while (k < end && got < max && wf_state[k] != WF_CLEAN && wf_state[k] <= WF_HOT && pstate[k] == ps) {
+            if (reset && wf_held_page(k) != held) break;
             if (wf_state[k] == WF_HOT && reset) wf_heat[k] = WF_HEAT - 1;   // looked at again: one fault makes it hot
             pages[got++] = k++ * PG;
         }
-        if (reset && !wf_held && (ps != PS_RW || wf_protect(i * PG, (k - i) * PG, 1))) memset(wf_state + i, WF_CLEAN, k - i);
+        if (reset && !held && (ps != PS_RW || wf_protect(i * PG, (k - i) * PG, 1))) {
+            memset(wf_state + i, WF_CLEAN, k - i);
+            if (ps == PS_RW) wf_mend(i, k);
+        }
         i = k;
     }
     if (locked) plat_mutex_unlock(&wf_lock);
@@ -436,10 +559,12 @@ int plat_mem_commit(uint64_t addr, size_t n) {
         plat_mutex_unlock(&vm_lock);
         return ok;
     }
+    wf_exclusive(1);
     wf_forget(addr, n);
-    if (mprotect((void *)(uintptr_t)addr, n, PROT_READ | PROT_WRITE)) return 0;
-    ps_set(addr, n, PS_RW);
-    return 1;
+    const int ok = !mprotect((void *)(uintptr_t)addr, n, PROT_READ | PROT_WRITE);
+    if (ok) ps_set(addr, n, PS_RW);
+    wf_exclusive(0);
+    return ok;
 }
 
 // Larger host pages: a host page none of whose guest pages stays committed gives its memory up; one that keeps a
@@ -471,10 +596,11 @@ int plat_mem_decommit(uint64_t addr, uint64_t n) {
         plat_mutex_unlock(&vm_lock);
         return ok;
     }
-    if (madvise((void *)(uintptr_t)addr, n, MADV_DONTNEED) || mprotect((void *)(uintptr_t)addr, n, PROT_NONE)) return 0;
-    wf_forget(addr, n);
-    ps_set(addr, n, PS_RESERVED);
-    return 1;
+    wf_exclusive(1);
+    const int ok = !madvise((void *)(uintptr_t)addr, n, MADV_DONTNEED) && !mprotect((void *)(uintptr_t)addr, n, PROT_NONE);
+    if (ok) wf_forget(addr, n), ps_set(addr, n, PS_RESERVED);
+    wf_exclusive(0);
+    return ok;
 }
 
 // Shared pages leave it: only inaccessible ranges are dropped. Larger host pages: only the host pages inside the range,
@@ -483,8 +609,12 @@ int plat_mem_drop(uint64_t addr, uint64_t n) {
     if (!plat_mem_unshare(addr, n)) return 0;
     uint64_t hp = plat_page_size(), lo = (addr + hp - 1) & ~(hp - 1), hi = (addr + n) & ~(hp - 1);
     if (hp == PG) lo = addr, hi = addr + n;
-    if (lo < hi) wf_forget(lo, hi - lo);
-    return lo >= hi || madvise((void *)(uintptr_t)lo, hi - lo, MADV_DONTNEED) == 0;
+    if (lo >= hi) return 1;
+    wf_exclusive(1);
+    wf_forget(lo, hi - lo);
+    const int ok = !madvise((void *)(uintptr_t)lo, hi - lo, MADV_DONTNEED);
+    wf_exclusive(0);
+    return ok;
 }
 
 int plat_mem_protect(uint64_t addr, uint64_t n, int prot) {
@@ -496,9 +626,11 @@ int plat_mem_protect(uint64_t addr, uint64_t n, int prot) {
         return ok;
     }
     int p = prot == PLAT_PROT_RW ? PROT_READ | PROT_WRITE : prot == PLAT_PROT_READ ? PROT_READ : PROT_NONE;
-    if (prot == PLAT_PROT_RW ? !wf_writable(addr, n) : mprotect((void *)(uintptr_t)addr, n, p)) return 0;
-    ps_set(addr, n, (uint8_t)(PS_NONE + prot));
-    return 1;
+    wf_exclusive(1);
+    const int ok = prot == PLAT_PROT_RW ? wf_writable(addr, n) : !mprotect((void *)(uintptr_t)addr, n, p);
+    if (ok) ps_set(addr, n, (uint8_t)(PS_NONE + prot));
+    wf_exclusive(0);
+    return ok;
 }
 
 // /proc/self/mem writes with FOLL_FORCE, so inaccessible pages of a private mapping take the bytes. A kernel built
@@ -918,12 +1050,16 @@ void plat_aligned_free(void *p) { free(p); }
 int plat_mem_replace_anon(uint64_t addr, uint64_t n) {
     // a fresh mapping replaces whole host pages: a range that cuts one would take a neighbour's bytes along
     if ((addr | n) & (plat_page_size() - 1)) return 0;
+    wf_exclusive(1);
     share_forget(addr, n);
     void *p = mmap((void *)(uintptr_t)addr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED,
                    -1, 0);
-    if (p != (void *)(uintptr_t)addr) return 0;
-    madvise(p, n, MADV_NOHUGEPAGE);
-    ww_register(addr, n);
-    ps_set(addr, n, PS_RW);
-    return 1;
+    const int ok = p == (void *)(uintptr_t)addr;
+    if (ok) {
+        madvise(p, n, MADV_NOHUGEPAGE);
+        ww_register(addr, n);
+        ps_set(addr, n, PS_RW);
+    }
+    wf_exclusive(0);
+    return ok;
 }

@@ -246,8 +246,9 @@ uint64_t mem_spill(uint64_t lo, uint64_t hi);
 void mem_spill_reserve(uint64_t bytes);                    // free bytes the spill file leaves on its volume (2 GiB)
 int64_t mem_spill_pages(void);                             // pages spilled now
 int64_t mem_spill_hold_max_us(void);   // the longest frz_lock hold of a spill chunk since the last call
-void mem_spill_stats(int64_t out[5]);                      // spilled now; totals: spilled, of them zero, filled by an
-                                                           // access, filled by a thaw
+void mem_spill_cooling(uint32_t ms);                       // a block the game rewrote stays this long, then twice, up to 16 times
+void mem_spill_stats(int64_t out[6]);                      // spilled now; totals: spilled, of them zero, filled by an
+                                                           // access, filled by a thaw, written to the file
 // MKW_EARLY_READ=1 (memory_early.c, a diagnosis): the pages a submit's GPU work writes are watched from the submit
 // (fence: its value) until first touched, counting the game's touches before the GPU finished it.
 int mem_early_on(void);
@@ -266,6 +267,10 @@ void mem_early_watch(uint64_t a, uint64_t n, uint64_t fence, int kind);   // kin
 void mem_copy_out(void *dst, uint64_t a, uint64_t n);                    // memcpy from guest memory, watched pages kept
 void mem_early_log(uint64_t frame);                                       // every frame; a line every 600
 void mem_early_gpu_wrote(uint64_t a, uint64_t n, uint64_t fence);         // the replay: submission fence writes [a, a+n)
+void mem_early_write_wait(uint64_t fence);                                // the game writes what submission fence reads in place
+uint64_t mem_early_writer(uint64_t a, uint64_t n);                        // the newest unfinished submission writing [a, a+n), 0 none
+int gn_grid_on(void);   // guest_native.c (here: a line in cpu/*.h changes RT_GAME_ID): the game passes over a depth grid the GPU has yet to finish
+extern void (*mem_cache_drop)(uint64_t lo, uint64_t hi);                  // the CPU's cached copy of [lo, hi) goes; NULL: a GPU that sees it
 void mem_early_invalidate(uint64_t a, uint64_t n);                        // the game reads [a, a+n) of a cached pool next
 int mem_early_sub_mode(void);                                             // MKW_EARLY_SUBMASK: 0 off, 1 on, 2 B blocks
 void mem_early_sub_wrote(const uint64_t *r, int n, uint64_t fence);      // MKW_EARLY_SUBMASK: all that fence writes,
@@ -408,6 +413,11 @@ int rt_ab(void);
 void rt_ab_force(int b);
 void power_hold_start(void);   // power_hold.c, from rt_boot: the "performance" power profile held (MKW_POWER_PROFILE)
 int rt_knob(const char *name, const char *def);
+#ifdef __ANDROID__   // for a switch's default: rt_knob("X", RT_ANDROID ? "1" : "0")
+#define RT_ANDROID 1
+#else
+#define RT_ANDROID 0
+#endif
 #define RT_KNOB_ON(mode) ((mode) == 2 ? rt_ab() : (mode) == 3 ? !rt_ab() : (mode))
 extern volatile uint64_t nvn_timestamp_last; // nvn_ext.c: the counter timestamp the game read last (ticks)
 void frame_step_present(uint64_t display_ns, int interval); // nvnQueuePresentTexture: the frame's display time and

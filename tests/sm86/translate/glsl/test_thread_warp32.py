@@ -15,7 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT / "sm86/translate"), str(ROOT / "sm86/translate/frontend")]
 from glsl import common  # noqa: E402
-from glsl.thread import ThreadOps  # noqa: E402
+from glsl.thread import ThreadOps, fixed_xor  # noqa: E402
 
 HARNESS = r"""
 #include <cstdint>
@@ -49,8 +49,40 @@ def run_helpers(tmp_path: Path, body: str) -> None:
     assert p.returncode == 0, p.stderr
 
 
+def test_fixed_xor_names_the_lanes_of_shfl(tmp_path: Path) -> None:
+    """Where fixed_xor allows subgroupShuffleXor, shfl reads the same lane and is always in range."""
+    pairs = [
+        (x, seg << 8 | clamp)
+        for x in range(33)
+        for seg in range(32)
+        for clamp in range(32)
+        if fixed_xor(f"{x:#x}u", f"{seg << 8 | clamp:#x}u")
+    ]
+    assert {(1, 0x1C1F), (3, 0x1C03), (16, 0x1F)} <= set(pairs)
+    assert not {(4, 0x1C1F), (1, 0x1C01), (32, 0x1F)} & set(pairs)
+    assert not fixed_xor("r1", "0x1fu") and not fixed_xor("0x1u", "r2")
+    run_helpers(
+        tmp_path,
+        "\nstatic const uint pairs[][2] = {"
+        + ",".join(f"{{{x},{c}}}" for x, c in pairs)
+        + r"""};
+int main() {
+    for (uint i = 0; i < 128; i++) values[i] = 7 * i + 1;
+    for (auto &p : pairs)
+        for (uint lane = 0; lane < 128; lane++) {
+            bool ok;
+            gl_SubgroupInvocationID = lane;
+            if (shfl(values[lane], p[0], p[1], 3u, ok) != values[lane ^ p[0]] || !ok) return 1;
+        }
+}
+""",
+    )
+
+
 def test_shuffles_do_not_cross_32_lane_warps(tmp_path: Path) -> None:
-    run_helpers(tmp_path, r"""
+    run_helpers(
+        tmp_path,
+        r"""
 int main() {
     const uint controls[] = {31, 15, 7, 0, 0x101f, 0x81f, 0x41f, 0x1f1f};
     for (uint size : {32u, 64u, 128u}) {
@@ -72,12 +104,15 @@ int main() {
         }
     }
 }
-""")
+""",
+    )
 
 
 def test_ballots_and_votes_use_the_callers_warp(tmp_path: Path) -> None:
     assert hasattr(common, "WARP_FN"), "wide subgroups need logical-warp ballot helpers"
-    run_helpers(tmp_path, r"""
+    run_helpers(
+        tmp_path,
+        r"""
 int main() {
     for (uint size : {32u, 64u, 128u}) {
         gl_SubgroupSize = size;
@@ -104,7 +139,8 @@ int main() {
         }
     }
 }
-""")
+""",
+    )
 
 
 def test_emitted_reductions_respect_warp_and_signedness(tmp_path: Path) -> None:
@@ -140,9 +176,11 @@ template<class T> T subgroupXor(T) { uint r=0; for(uint k=0;k<gl_SubgroupSize;k+
             name = f"reduce_{operation}_{int(signed)}"
             code = Builder().redux(Instruction(operation, signed))
             functions.append(f"uint {name}() {{ uint result = 0; {code} return result; }}")
-            calls.append(f"{{ ballot_calls=1; uint got={name}(), expected=reference(lane,{index},{int(signed)}); "
-                         f'if(got!=expected) {{ std::fprintf(stderr,"{name}: size %u lane %u got %u expected %u\\n",'
-                         "size,lane,got,expected); return 1; } }")
+            calls.append(
+                f"{{ ballot_calls=1; uint got={name}(), expected=reference(lane,{index},{int(signed)}); "
+                f'if(got!=expected) {{ std::fprintf(stderr,"{name}: size %u lane %u got %u expected %u\\n",'
+                "size,lane,got,expected); return 1; } }"
+            )
     reference = r"""
 uint reference(uint lane, uint op, bool sign) {
     uint result = 0; bool first = true;

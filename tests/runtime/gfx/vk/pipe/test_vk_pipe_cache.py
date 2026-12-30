@@ -274,6 +274,9 @@ static void mock_add_entry(VkPipelineCache pc, uint64_t tag_byte, int mutate_mod
     }
 }
 
+#define RT_ANDROID 1
+static int rt_knob(const char *k, const char *d) { (void)d; return !strcmp(k, "PIPE_CACHE_DROP"); }
+
 #include "cache.inc"
 
 // A creation as the driver makes it: a hit when pc holds id's entry and can read it, else a compile, stored unless
@@ -358,6 +361,9 @@ int main(int argc, char **argv) {
         } else if (!strncmp(cmd, "tick:", 5)) {
             g_now_ms += strtoull(cmd + 5, NULL, 10);
             autosave_once();
+        } else if (!strncmp(cmd, "idle:", 5)) {
+            g_now_ms += strtoull(cmd + 5, NULL, 10);
+            base_drop();
         } else if (!strcmp(cmd, "print")) {
             printf("inc=%d copies=%d wbase=%d wnew=%d widx=%d joined=%d base_sz=%zu new_sz=%zu "
                    "hits=%d misses=%d idxw=%d unlocked=%d\n",
@@ -398,6 +404,26 @@ def run_session(exe: Path, game_dir: Path, mode: str, *cmds: str) -> dict[str, i
     assert r.returncode == 0, r.stderr
     line = r.stdout.strip().splitlines()[-1]
     return {k: int(v) for k, v in (tok.split("=") for tok in line.split())}
+
+
+def test_the_cache_file_is_let_go_and_read_again(exe: Path, tmp_path: Path) -> None:
+    """MKW_PIPE_CACHE_DROP: unused for 20 s the file's cache leaves memory, the file stays as it is, and what the index
+    sends there afterwards still hits; what is new goes to the new pipelines meanwhile."""
+    seed = run_session(exe, tmp_path, "grow", "load", "build:1:9", "save")
+    file = (tmp_path / "pipeline-cache.bin").read_bytes()
+    soon = run_session(exe, tmp_path, "grow", "load", "build:1:9", "idle:19000")
+    assert soon["base_sz"] == seed["base_sz"] == len(file)
+    out = run_session(exe, tmp_path, "grow", "load", "build:1:9", "idle:20000", "build:20:22", "save")
+    assert (
+        out["base_sz"] < len(file)
+        and out["hits"] == 8
+        and out["misses"] == 2
+        and out["wbase"] == 0
+        and out["wnew"] == 1
+    )
+    back = run_session(exe, tmp_path, "grow", "load", "build:1:9", "idle:20000", "build:1:5", "save")
+    assert back["base_sz"] == len(file) and back["hits"] == 12 and back["misses"] == 0 and back["wbase"] == 0
+    assert (tmp_path / "pipeline-cache.bin").read_bytes() == file
 
 
 def test_fixed_size_driver_writes_when_content_changes_after_miss(exe: Path, tmp_path: Path) -> None:

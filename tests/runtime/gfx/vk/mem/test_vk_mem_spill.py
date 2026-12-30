@@ -74,30 +74,31 @@ static uint64_t mem_spill(uint64_t lo, uint64_t hi) {
     return hi - lo;
 }
 static void vk_mem_changed(uint64_t a, uint64_t n, int w, uint32_t *now) { (void)a, (void)n, (void)w, (void)now; }
-static void mem_spill_stats(int64_t s[5]) { memset(s, 0, 5 * sizeof *s); }
+static void mem_spill_stats(int64_t s[6]) { memset(s, 0, 6 * sizeof *s); }
+static void mem_spill_cooling(uint32_t ms) { (void)ms; }
 static double mem_spill_hold_max_us(void) { return 0; }
 static void rt_log(const char *f, ...) { (void)f; }
 static void rt_fatal(const char *f, ...) { printf("fatal %s\n", f); exit(3); }
 
 #include "spill.inc"
 
-#define MIB (1ull << 20)
+#define KIB (1ull << 10)
 static PoolRec rec[4];
 int main(int argc, char **argv) {
     knob[0] = "1000", knob[1] = "10000", knob[2] = argv[1], knob[3] = argv[2];
-    if (argc > 3) zc_lo = 0x10200000, zc_hi = 0x10300000;   // a zero-copy mapping over the second step
+    if (argc > 3) zc_lo = 0x10040000, zc_hi = 0x10060000;   // a zero-copy mapping over the second step
     clock_ns = 20000ull * 1000000;
-    // a: 5 MiB, old, no CPU access; b: CPU accessible; c: too young; d: not lazy
-    rec[0] = (PoolRec){POOL_IMPORT, 1, NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS, (const pool_t *)0xa, 0x10000000, 5 * MIB, 1000};
-    rec[1] = (PoolRec){POOL_IMPORT, 1, 0, (const pool_t *)0xb, 0x20000000, 2 * MIB, 1000};
-    rec[2] = (PoolRec){POOL_IMPORT, 1, NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS, (const pool_t *)0xc, 0x30000000, 2 * MIB, 15000};
-    rec[3] = (PoolRec){POOL_IMPORT, 0, NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS, (const pool_t *)0xd, 0x40000000, 2 * MIB, 1000};
+    // a: 640 KiB, old, no CPU access; b: CPU accessible; c: too young; d: not lazy
+    rec[0] = (PoolRec){POOL_IMPORT, 1, NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS, (const pool_t *)0xa, 0x10000000, 640 * KIB, 1000};
+    rec[1] = (PoolRec){POOL_IMPORT, 1, 0, (const pool_t *)0xb, 0x20000000, 256 * KIB, 1000};
+    rec[2] = (PoolRec){POOL_IMPORT, 1, NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS, (const pool_t *)0xc, 0x30000000, 256 * KIB, 15000};
+    rec[3] = (PoolRec){POOL_IMPORT, 0, NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS, (const pool_t *)0xd, 0x40000000, 256 * KIB, 1000};
     for (int i = 0; i < 4; i++)
         pool_index.e[pool_index.n++] = (pidx_ent){rec[i].key, &rec[i], rec[i].lo, rec[i].lo + rec[i].size};
     if (!setjmp(done)) sweep_main(NULL);
     // a pool replaced at the same address since the sweep listed it: not spilled
     pool_index.e[0].key = (const pool_t *)0xee;
-    printf("replaced %llu\n", (unsigned long long)spill_step((const pool_t *)0xa, 0x10000000, 0x10200000));
+    printf("replaced %llu\n", (unsigned long long)spill_step((const pool_t *)0xa, 0x10000000, 0x10040000));
     return 0;
 }
 """
@@ -117,9 +118,9 @@ def run(exe: Path, *args: str, **env: str) -> list[str]:
 
 def test_old_no_access_pools_in_paced_steps(exe: Path) -> None:
     assert run(exe, "32", "0") == [
-        "spill 0x10000000+0x200000 at 21000 ms",
-        "spill 0x10200000+0x200000 at 21062 ms",  # #1047: 2 MiB at 32 MiB/s
-        "spill 0x10400000+0x100000 at 21125 ms",
+        "spill 0x10000000+0x40000 at 21000 ms",
+        "spill 0x10040000+0x40000 at 21007 ms",  # #1047: 256 KiB at 32 MiB/s
+        "spill 0x10080000+0x20000 at 21015 ms",
         "replaced 0",
     ]
 
@@ -132,10 +133,10 @@ def test_nothing_spills_with_ram_to_spare(exe: Path) -> None:
 
 def test_unpaced_any_pool_and_zero_copy(exe: Path) -> None:
     assert run(exe, "0", "1") == [
-        "spill 0x10000000+0x200000 at 21000 ms",
-        "spill 0x10200000+0x200000 at 21000 ms",
-        "spill 0x10400000+0x100000 at 21000 ms",
-        "spill 0x20000000+0x200000 at 21000 ms",  # MKW_MEM_SPILL_ANY: CPU-accessible pools too
+        "spill 0x10000000+0x40000 at 21000 ms",
+        "spill 0x10040000+0x40000 at 21000 ms",
+        "spill 0x10080000+0x20000 at 21000 ms",
+        "spill 0x20000000+0x40000 at 21000 ms",  # MKW_MEM_SPILL_ANY: CPU-accessible pools too
         "replaced 0",
     ]
-    assert "spill 0x10200000+0x200000 at 21000 ms" not in run(exe, "0", "0", "zc")
+    assert "spill 0x10040000+0x40000 at 21000 ms" not in run(exe, "0", "0", "zc")

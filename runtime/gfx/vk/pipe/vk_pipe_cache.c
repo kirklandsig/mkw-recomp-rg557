@@ -24,6 +24,10 @@
 // takes them. The old files stay until the new cache has enough to replace them (GIVE_UP_MIN entries): a run that ends
 // before leaves them as they were. The file built that way is marked in the index and not given up again until a run read most of it: a
 // driver that misses for another reason, or does not report its hits, loses its file once and not at every start.
+//
+// MKW_PIPE_CACHE_DROP (default 1 on Android, else 0): the cache file is read by the start's prewarm and then next to never
+// (RG557, 29/12/2026: 6 410 creations at the start, 11 in the 19 minutes after it), and the driver holds all of it, 214 MB
+// there. Unused for DROP_MS it is let go, and read again for the next creation the index sends to it.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,6 +85,13 @@ static int rebuilt;                        // the cache file is a give-up's and 
 static VkPipelineCache given_up[3];        // the caches of files given up: creations may still be inside them
 static int given_up_file;                  // its index and new pipelines' file still exist: the next save drops them
 static uint64_t dirty[3], dirty_saved[3];  // misses (or unverified new builds) into P.cache / P.delta / P.delta_old
+
+#define DROP_MS 20000u
+static int base_out;                       // idx_lock: P.cache is an empty stand-in, the file's cache let go
+static int base_lost;                      // idx_lock: it could not be read again: its creations go to P.delta
+static int base_users;                     // idx_lock: creations with P.cache under way
+static uint64_t base_used_ms;              // idx_lock: the last one's start or end
+static void base_back(void);
 
 static uint64_t cache_hash(const void *data, size_t size) {
     uint64_t h = XXH3_64bits(data, size);
@@ -234,12 +245,18 @@ static int file_proved(void) {
 
 VkPipelineCache cache_for(uint64_t h) {
     uint64_t id = id_of(h);
-    plat_mutex_lock(&idx_lock);
-    uint64_t *s = tab_slot(id), e = s ? *s : 0;
-    uint64_t tag = !incremental ? 0 : e ? e & TAG_MASK : 1;
-    VkPipelineCache c = tag == 0 ? P.cache : tag == 1 ? P.delta : P.delta_old;
-    plat_mutex_unlock(&idx_lock);
-    return c;
+    for (;;) {
+        plat_mutex_lock(&idx_lock);
+        uint64_t *s = tab_slot(id), e = s ? *s : 0;
+        uint64_t tag = !incremental ? 0 : e ? e & TAG_MASK : 1;
+        if (!tag && base_lost) tag = 1;
+        const int back = !tag && base_out;
+        if (!tag && !back) base_users++, base_used_ms = plat_now_ms();
+        VkPipelineCache c = tag == 0 ? P.cache : tag == 1 ? P.delta : P.delta_old;
+        plat_mutex_unlock(&idx_lock);
+        if (!back) return c;
+        base_back();
+    }
 }
 
 const void *cache_feedback(VkPipelineCreationFeedbackCreateInfo *ci, VkPipelineCreationFeedback *fb, const void *next,
@@ -263,6 +280,7 @@ void cache_built(uint64_t h, VkPipelineCache used, const VkPipelineCreationFeedb
         return;
     }
     uint64_t tag = used == P.cache ? 0 : used == P.delta ? 1 : 2;
+    if (!tag) base_users--, base_used_ms = plat_now_ms();
     uint64_t *s = tab_slot(id);
     int is_new = !s || !*s;
     if (is_new) id_add(id | tag);
@@ -381,6 +399,34 @@ void cache_load(VkCtx *c) {
     if (incremental)
         rt_log("vk_pipeline: new pipelines of earlier runs %zu KB read in %llu ms; index of %u pipelines and libraries",
                new_loaded >> 10, (unsigned long long)(plat_now_ms() - t1), ids_n);
+}
+
+// ---- the cache file's cache, let go between uses (MKW_PIPE_CACHE_DROP)
+
+static PlatMutex back_lock = PLAT_MUTEX_INIT;   // one reader; before idx_lock
+
+static void base_back(void) {
+    plat_mutex_lock(&back_lock);
+    plat_mutex_lock(&idx_lock);
+    const int out = base_out;
+    plat_mutex_unlock(&idx_lock);
+    if (out) {
+        const uint64_t t0 = plat_now_ms();
+        size_t size = 0;
+        void *data = cache_read(P.cache_path, &size, vk_ctx());
+        VkPipelineCache c = data ? cache_create(vk_ctx(), data, size) : VK_NULL_HANDLE;
+        free(data);
+        plat_mutex_lock(&idx_lock);
+        VkPipelineCache old = c ? P.cache : VK_NULL_HANDLE;   // the stand-in: no creation was given it
+        if (c) P.cache = c;
+        else base_lost = 1;
+        base_out = 0, base_used_ms = plat_now_ms();
+        plat_mutex_unlock(&idx_lock);
+        if (old) vkDestroyPipelineCache(P.device, old, NULL);
+        rt_log("vk_pipeline: cache %s, %llu ms (MKW_PIPE_CACHE_DROP)", c ? "read again" : "not readable any more: its pipelines are built anew",
+               (unsigned long long)(plat_now_ms() - t0));
+    }
+    plat_mutex_unlock(&back_lock);
 }
 
 // ---- save
@@ -646,6 +692,26 @@ static void autosave_once(void) {
     cache_save_ex(do_delta, do_base);
 }
 
+// The autosave thread, twice a second. Not with something of it still to save, and only a file with an index: without one
+// it is written whole from P.cache.
+static void base_drop(void) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("PIPE_CACHE_DROP", RT_ANDROID ? "1" : "0") != 0;
+    if (!on || !P.ready) return;
+    VkPipelineCache old = VK_NULL_HANDLE, empty;
+    plat_mutex_lock(&save_lock);
+    plat_mutex_lock(&idx_lock);
+    if (incremental && P.cache && !base_out && !base_lost && !base_users && !P.delta_old && !given_up[0] && fb_n[0] &&
+        dirty[0] == dirty_saved[0] && plat_now_ms() - base_used_ms >= DROP_MS && (empty = cache_create(vk_ctx(), NULL, 0)))
+        old = P.cache, P.cache = empty, base_out = 1;
+    plat_mutex_unlock(&idx_lock);
+    plat_mutex_unlock(&save_lock);
+    if (!old) return;
+    vkDestroyPipelineCache(P.device, old, NULL);
+    static int logged;
+    if (!logged++) rt_log("vk_pipeline: cache of %zu KB let go until a pipeline of it is made (MKW_PIPE_CACHE_DROP)", base_loaded >> 10);
+}
+
 // On its own thread: the save (vkGetPipelineCacheData and the file write, about 60 ms) and the key appends (a flush to
 // the disk each) ran on the present thread, and the render thread waited for it to take the next frame.
 static void autosave_main(void *arg) {
@@ -655,6 +721,7 @@ static void autosave_main(void *arg) {
     for (;;) {
         plat_sleep_ms(500);
         autosave_once();
+        base_drop();
     }
 }
 

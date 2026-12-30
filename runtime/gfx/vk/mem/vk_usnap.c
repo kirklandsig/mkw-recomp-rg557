@@ -7,10 +7,12 @@
 // and the uniform bindings of the replay use the copy.
 // - Only ranges of imported pools (memory the CPU writes) are copied, aligned out to 256 bytes (the largest
 //   minUniformBufferOffsetAlignment) and at most 64 KiB from the bound address, overlapping ones merged.
-// - A range the GPU wrote in a submission that has not completed is left out: its bytes reach guest memory only with
+// - What the GPU wrote in a submission that has not completed is left out: its bytes reach guest memory only with
 //   that submission's write-back, the mirror holds them until then.
 // - A GPU write within the submission (UpdateUniformBuffer, a storage buffer a shader writes, a buffer copy or fill,
-//   an image-to-buffer copy: vk_usnap_drop) drops the copies it touches from then on, so later draws read the result.
+//   an image-to-buffer copy: vk_usnap_drop) drops the copies of the bytes it touches from then on, so later draws read the
+//   result. Only of those: the ranges are merged where they touch, and a neighbour's block, dropped with them, was read
+//   from the game's memory after it held the next frame's (18 bindings a frame of a race, Mali-G615, 27/12/2026).
 // - The arena goes back to a free list once the submission's fence is done (completion thread).
 // The design follows MacNativeGames' uniform-buffer snapshot (games/totk/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m usnap_take,
 // usnap_drop; MIT, Copyright (c) 2026 jhaizhou); the code is ours.
@@ -43,9 +45,15 @@ typedef struct Arena {
 } Arena;
 
 // drop_at: the replay position (vk_exec_op_pos) of the first GPU write into the region in this submission, UINT64_MAX
-// none: a binding at a later position takes guest memory. Positions, not a flag: MKW_REPLAY_PAR records a submission's
+// none; drops: the bytes written, a list in drops[] (its index + 1; 0 none, DROP_ALL: the whole region). A binding of such
+// bytes at a later position takes guest memory. Positions, not a flag: MKW_REPLAY_PAR records a submission's
 // chunks out of order, and a chunk that records first must still bind the copy where the serial replay would have.
-typedef struct { uint64_t lo, hi, off, drop_at; } Reg;
+typedef struct { uint64_t lo, hi, off, drop_at; int32_t drops; } Reg;
+typedef struct { uint64_t lo, hi, pos; int32_t next; } Drop;
+#define DROPS 16384
+#define DROP_ALL (-1)
+static Drop drops[DROPS];   // this submission's: added under drop_lock, read without it
+static int ndrops;
 typedef struct { uint64_t lo, hi, fence; } Wrote;
 
 static struct {
@@ -69,7 +77,7 @@ static struct {
     uint64_t walk_ns;           // of copy_ns, collecting, sorting and merging the ranges (the rest: the bytes)
 } U;
 static _Thread_local VkUsnapLog *ulog;   // MKW_REPLAY_PAR: this thread's snapshot hits and drops (vk_usnap_log)
-static void log_add(int **a, int *n, int *cap, int v);
+static void log_hit(int region, uint64_t lo, uint64_t hi);
 
 static Arena *free_arenas;
 static PlatMutex free_lock = PLAT_MUTEX_INIT;
@@ -98,7 +106,7 @@ static Arena *arena_get(uint64_t need) {
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = a->size,
                              // storage too: a bank's word view (vk_pipe_layout.c flags 2) binds the same copy
                              .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | vk_bda_usage()};   // vertex: MKW_USNAP_VBUF
+                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | vk_bda_usage()};   // MKW_USNAP_VBUF
     // Device-local through the BAR when the device has it (the GPU reads constants on every draw), else host memory.
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
                                   .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
@@ -172,10 +180,14 @@ static int usnap_hot(uint64_t addr, uint64_t size) {
     uint32_t mi = h & 255;
     if (memo[mi].addr == addr && memo[mi].size == size && memo[mi].epoch == ep) return memo[mi].hot;
     plat_mutex_lock(&hot_lock);
-    Hot *e = &hots[h];
-    for (uint32_t k = 1; k < 8 && e->addr && (e->addr != addr || e->size != size); k++) e = &hots[(h + k) % HOT_SLOTS];
-    if (e->addr != addr || e->size != size) {
-        if (e->addr) e = &hots[h];   // no slot near: the first one's range starts anew, as written, when it comes again
+    Hot *e = NULL, *over = NULL;   // over: an empty slot, or one of a range nothing asked about for a while
+    for (uint32_t k = 0; k < 8 && !e && !(over && !over->addr); k++) {
+        Hot *s = &hots[(h + k) % HOT_SLOTS];
+        if (s->addr == addr && s->size == size) e = s;
+        else if (!s->addr || (!over && ep - s->epoch > HOT_SUBS)) over = s;
+    }
+    if (!e) {   // no such slot near: the first one's range starts anew, as written, when it comes again
+        e = over ? over : &hots[h];
         *e = (Hot){.addr = addr, .size = size, .last = ep};
     }
     int asked = e->epoch != ep;
@@ -201,17 +213,25 @@ static void collect_add(RngVec *v, uint64_t addr, uint64_t size) {
 // Vertex buffers go into the snapshot from CPU_UNCACHED pools (the game's per-frame ring: 0.3 MiB of vertex ranges a
 // frame) and, elsewhere, where the game writes them (usnap_hot): copying the track's meshes, in CPU_CACHED pools, as well
 // made the copy 4.1 MiB a submission and the 2-player race 0.89x (s81). Per thread: the take runs on the game's thread,
-// the snapshot on the replay's.
-int usnap_dynamic(uint64_t addr, uint64_t size) {
-    static _Thread_local uint64_t lo, hi;
-    static _Thread_local int dyn;
-    if (!(addr >= lo && addr + size <= hi)) {
+// the snapshot on the replay's. Index buffers go in from CPU_UNCACHED pools only: a mesh keeps its triangles, and the first
+// 64 submissions of each new one copied 5 MiB a submission as a course streamed in.
+int usnap_uncached(uint64_t addr, uint64_t size) {   // -1: in no pool
+    static _Thread_local struct { uint64_t gen, lo, hi; int unc; } last[64];   // a draw's vertices and indices, each in its pool
+    const uint64_t gen = vk_mem_gen();
+    typeof(&last[0]) l = &last[(addr >> 12 ^ addr >> 21) & 63];
+    if (l->gen != gen || addr < l->lo || addr + size > l->hi) {
         const pool_t *p = nvn_pool_find(addr, size);
-        if (!p) return 0;
-        lo = (uint64_t)(uintptr_t)p->mem, hi = lo + p->size, dyn = (p->flags & 2) != 0;   // NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED
-        if (!(addr >= lo && addr + size <= hi)) return lo = hi = 0, 0;
+        if (!p) return -1;
+        l->lo = (uint64_t)(uintptr_t)p->mem, l->hi = l->lo + p->size, l->unc = (p->flags & 2) != 0;   // NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED
+        l->gen = gen;
+        if (addr < l->lo || addr + size > l->hi) return l->gen = 0, -1;
     }
-    return dyn || usnap_hot(addr, size);
+    return l->unc;
+}
+
+int usnap_dynamic(uint64_t addr, uint64_t size) {
+    const int unc = usnap_uncached(addr, size);
+    return unc < 0 ? 0 : unc || usnap_hot(addr, size);
 }
 
 // Storage buffers up to 16 KiB always, larger ones up to the limit where the game writes them (usnap_dynamic): 29 KiB ones
@@ -232,7 +252,29 @@ int usnap_ssbo_wanted(const p_bind_buf *b) {
     return m && b->size <= m && (b->size <= (16u << 10) || (ext_on() && (any || usnap_dynamic(b->addr, b->size))));
 }
 
-// The ranges a binding puts into the snapshot: uniform blocks, and storage and vertex buffers (vk_usnap_ssbo_max).
+// The indices a draw (OP_DRAW_IDX, OP_DRAW_IDX_IND) reads: their bytes from *at on, 0 when they are not known, or of one byte
+// each, which the replay widens as it records. An indirect draw's are in its arguments, of which this game's shaders write
+// the instances only.
+uint64_t vk_usnap_indices(uint32_t op, const void *a, uint64_t *at) {
+    if (op == OP_DRAW_IDX) {
+        const p_draw_idx *d = a;
+        *at = d->ibuf;
+        return d->count > 0 && d->itype >= 1 && d->itype <= 2 ? (uint64_t)d->count << d->itype : 0;
+    }
+    const p_draw_idx_ind *d = a;
+    const uint64_t max = d->count ? (uint64_t)(d->max > 0 ? d->max : 0) : 1, stride = d->count ? (uint64_t)(uint32_t)d->stride : 0;
+    uint64_t n = 0;
+    *at = d->ibuf;
+    if (d->itype < 1 || d->itype > 2 || !max || nvn_gpu_only(d->ind) || !nvn_pool_find(d->ind, (max - 1) * stride + 20)) return 0;
+    for (uint64_t i = 0; i < max; i++) {
+        uint32_t w[3];   // VkDrawIndexedIndirectCommand: indexCount, instanceCount, firstIndex
+        mem_copy_out(w, d->ind + i * stride, sizeof w);
+        if (w[0] && (uint64_t)w[2] + w[0] > n) n = (uint64_t)w[2] + w[0];
+    }
+    return n << d->itype;
+}
+
+// The ranges an op puts into the snapshot: uniform blocks, and storage, vertex and index buffers (vk_usnap_ssbo_max).
 static void collect_op(RngVec *v, uint32_t op, const void *a) {
     if (op == OP_BIND_UBO || (op == OP_BIND_SSBO && usnap_ssbo_wanted(a))) {
         const p_bind_buf *b = a;
@@ -243,6 +285,11 @@ static void collect_op(RngVec *v, uint32_t op, const void *a) {
             if (b->r[i].address && b->r[i].size && b->r[i].size <= vk_usnap_vbuf_max() &&
                 usnap_dynamic(b->r[i].address, b->r[i].size))
                 collect_add(v, b->r[i].address, b->r[i].size);
+    } else if (op == OP_DRAW_IDX || op == OP_DRAW_IDX_IND) {
+        uint64_t at = op == OP_DRAW_IDX ? ((const p_draw_idx *)a)->ibuf : ((const p_draw_idx_ind *)a)->ibuf, n;
+        if (usnap_uncached(at, 2) != 1 || !vk_usnap_vbuf_max() || !ext_on()) return;   // nearly every one
+        n = vk_usnap_indices(op, a, &at);
+        if (n && n <= vk_usnap_vbuf_max() && usnap_uncached(at, n) == 1) collect_add(v, at, n);
     }
 }
 
@@ -328,14 +375,46 @@ static void wr_prune(void) {
     }
     U.nwr = m;
 }
-static int wr_hits(uint64_t lo, uint64_t hi) {   // wr_prune ran: disjoint, sorted
+static int wr_first(uint64_t lo) {   // the first that ends past lo; wr_prune ran: disjoint, sorted
     int a = 0, b = U.nwr;
     while (a < b) {
         int k = (a + b) / 2;
         if (U.wr[k].hi <= lo) a = k + 1;
         else b = k;
     }
-    return a < U.nwr && U.wr[a].lo < hi;
+    return a;
+}
+
+// Whether a binding of [lo, hi), inside r, at replay position pos reads something the GPU wrote before it.
+static int dropped(const Reg *r, uint64_t lo, uint64_t hi, uint64_t pos) {
+    if (__atomic_load_n(&r->drop_at, __ATOMIC_ACQUIRE) > pos) return 0;
+    int32_t i = __atomic_load_n(&r->drops, __ATOMIC_ACQUIRE);
+    if (i == DROP_ALL) return 1;
+    for (; i; i = drops[i - 1].next) {
+        const Drop *d = &drops[i - 1];
+        if (d->lo < hi && d->hi > lo && __atomic_load_n(&d->pos, __ATOMIC_ACQUIRE) <= pos) return 1;
+    }
+    return 0;
+}
+
+// A GPU write of [lo, hi) at pos, noted in r (drop_lock held). 0: the same bytes had one before it.
+static int drop_note(Reg *r, uint64_t lo, uint64_t hi, uint64_t pos) {
+    Drop *same = NULL;
+    if (r->drops == DROP_ALL && r->drop_at < pos) return 0;
+    for (int32_t i = r->drops > 0 ? r->drops : 0; i; i = drops[i - 1].next) {
+        Drop *d = &drops[i - 1];
+        if (d->lo <= lo && d->hi >= hi && d->pos <= pos) return d->pos == pos;   // ==: the walk stamped this very write
+        if (d->lo == lo && d->hi == hi) same = d;
+    }
+    if (same) {
+        __atomic_store_n(&same->pos, pos, __ATOMIC_RELEASE);
+    } else if (r->drops != DROP_ALL) {
+        int32_t i = DROP_ALL;
+        if (ndrops < DROPS) drops[ndrops] = (Drop){lo, hi, pos, r->drops}, i = ++ndrops;
+        __atomic_store_n(&r->drops, i, __ATOMIC_RELEASE);
+    }
+    if (pos < r->drop_at) __atomic_store_n(&r->drop_at, pos, __ATOMIC_RELEASE);   // last: the list is there
+    return 1;
 }
 
 static void summary(int force) {
@@ -397,6 +476,25 @@ static void cmp_note(uint64_t lo, uint64_t n, const uint8_t *took) {
 typedef struct { int from, to, n, cap; Reg *reg; uint64_t bytes, refused, inflight, base; } Slice;
 static Slice SL[SLICES];
 
+// [lo, hi) as regions from *bytes on, without what the GPU writes in flight; their number of those.
+static uint64_t regions_add(Reg **reg, int *n, int *cap, uint64_t *bytes, uint64_t lo, uint64_t hi) {
+    uint64_t cuts = 0;
+    for (int w = wr_first(lo); lo < hi; w++) {
+        const int cut = w < U.nwr && U.wr[w].lo < hi;
+        const uint64_t end = cut ? U.wr[w].lo : hi;
+        if (end > lo) {
+            if (*n == *cap) *reg = grow(*reg, cap, sizeof **reg);
+            (*reg)[(*n)++] = (Reg){lo, end, *bytes, UINT64_MAX, 0};
+            *bytes += (end - lo + ALIGN - 1) & ~(uint64_t)(ALIGN - 1);
+        }
+        if (!cut) break;
+        cuts++;
+        const uint64_t past = (U.wr[w].hi + ALIGN - 1) & ~(uint64_t)(ALIGN - 1);   // regions begin aligned (vk_usnap_find)
+        if (past > lo) lo = past;
+    }
+    return cuts;
+}
+
 static void merge_slice(void *ctx, uint32_t k) {
     (void)ctx;
     Slice *s = &SL[k];
@@ -411,13 +509,7 @@ static void merge_slice(void *ctx, uint32_t k) {
             s->refused++;
             continue;
         }
-        if (wr_hits(lo, hi)) {
-            s->inflight++;
-            continue;
-        }
-        if (s->n == s->cap) s->reg = grow(s->reg, &s->cap, sizeof *s->reg);
-        s->reg[s->n++] = (Reg){lo, hi, s->bytes, UINT64_MAX};
-        s->bytes += (hi - lo + ALIGN - 1) & ~(uint64_t)(ALIGN - 1);
+        s->inflight += regions_add(&s->reg, &s->n, &s->cap, &s->bytes, lo, hi);
     }
 }
 
@@ -614,11 +706,9 @@ static int snap_head(const uint64_t *handles, int n) {
             if (H.col.r[i].hi > hi) hi = H.col.r[i].hi;
         VkMemSpan sp;
         if (!vk_mem_resolve(lo, hi - lo, &sp) || sp.alloc || !sp.pool || sp.avail < hi - lo ||
-            (sp.cls != VK_MCLS_HOST_CACHED && sp.cls != VK_MCLS_HOST_UNC) || wr_hits(lo, hi))
+            (sp.cls != VK_MCLS_HOST_CACHED && sp.cls != VK_MCLS_HOST_UNC))
             continue;
-        if (H.nreg == H.creg) H.reg = grow(H.reg, &H.creg, sizeof *H.reg);
-        H.reg[H.nreg++] = (Reg){lo, hi, total, UINT64_MAX};
-        total += (hi - lo + ALIGN - 1) & ~(uint64_t)(ALIGN - 1);
+        regions_add(&H.reg, &H.nreg, &H.creg, &total, lo, hi);
     }
     if (!H.nreg || !(H.arena = arena_get(total))) return 0;
     for (int i = 0; i < H.nreg; i++) mem_copy_out(H.arena->map + H.reg[i].off, H.reg[i].lo, H.reg[i].hi - H.reg[i].lo);
@@ -628,7 +718,7 @@ static int snap_head(const uint64_t *handles, int n) {
 
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
     if (!U.mode) U.mode = rt_knob("UBO_SNAPSHOT", "1") + 1;   // stored +1: 0 is "not read yet"
-    U.on = 0, U.fence = fence, U.gen++;
+    U.on = 0, U.fence = fence, U.gen++, ndrops = 0;
     summary(0);
     UsnapTake *take = usnap_take_pop(handles, n);   // MKW_USNAP_AT_SUBMIT: the bytes as the submit found them
     usnap_take_cmp_extra(take);                     // MKW_USNAP_CMP_X
@@ -744,7 +834,7 @@ static int snap_full(const uint64_t *handles, int n, uint64_t fence, UsnapTake *
 }
 
 // MKW_USNAP_CMP_X: nothing to compare at the fence for a range the draws read from the snapshot, or one a GPU write noted
-// since the submission began, or in flight then, touches. Not wr_hits: the list is unsorted here, and pruning it would
+// since the submission began, or in flight then, touches. Not wr_first: the list is unsorted here, and pruning it would
 // forget a write that landed after the recording began.
 static int first_above(uint64_t a);
 static int cmp_left_out(uint64_t lo, uint64_t hi) {
@@ -787,7 +877,8 @@ static void hits_flush(void) {
 int vk_usnap_find_buf(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferInfo *out) {
     if (U.on && split_now && __atomic_load_n(&P2.state, __ATOMIC_ACQUIRE) != 2) {
         int i = first_in(H.reg, H.nreg, addr);
-        if (i >= H.nreg || addr < H.reg[i].lo || addr + n > H.reg[i].hi || H.reg[i].drop_at <= vk_exec_op_pos()) return 0;
+        if (i >= H.nreg || addr < H.reg[i].lo || addr + n > H.reg[i].hi || dropped(&H.reg[i], addr, addr + n, vk_exec_op_pos()))
+            return 0;
     }
     return vk_usnap_find(addr, n, align, out);
 }
@@ -798,7 +889,8 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferI
         if (__atomic_load_n(&P2.state, __ATOMIC_ACQUIRE) != 2) {
             int i = first_in(H.reg, H.nreg, addr);
             const Reg *r = i < H.nreg ? &H.reg[i] : NULL;
-            if (r && r->drop_at > vk_exec_op_pos() && addr >= r->lo && addr + n <= r->hi && !((r->off + addr - r->lo) % align)) {
+            if (r && addr >= r->lo && addr + n <= r->hi && !dropped(r, addr, addr + n, vk_exec_op_pos()) &&
+                !((r->off + addr - r->lo) % align)) {
                 *out = (VkDescriptorBufferInfo){H.arena->buf, r->off + (addr - r->lo), n};
                 hit_count();
                 return 1;
@@ -812,12 +904,12 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferI
     last = i;
     if (i >= U.nreg) return 0;
     const Reg *r = &U.reg[i];
-    if (__atomic_load_n(&r->drop_at, __ATOMIC_ACQUIRE) <= vk_exec_op_pos() || addr < r->lo || addr + n > r->hi) return 0;
+    if (addr < r->lo || addr + n > r->hi || dropped(r, addr, addr + n, vk_exec_op_pos())) return 0;
     uint64_t off = r->off + (addr - r->lo) + (uint64_t)vk_st_eye * U.eye_off;
     if (off % align) return 0;
     *out = (VkDescriptorBufferInfo){U.arena->buf, off, n};
     hit_count();
-    if (ulog) log_add(&ulog->hit, &ulog->nhit, &ulog->chit, i), log_add(&ulog->hpos, &ulog->nhpos, &ulog->chpos, (int)vk_exec_op_pos());
+    if (ulog) log_hit(i, addr, addr + n);
     return 1;
 }
 
@@ -836,7 +928,7 @@ const uint8_t *vk_usnap_peek(uint64_t addr, uint64_t n, uint64_t align) {
     int i = first_above(addr);
     if (i >= U.nreg) return NULL;
     const Reg *r = &U.reg[i];
-    if (__atomic_load_n(&r->drop_at, __ATOMIC_ACQUIRE) <= vk_exec_op_pos() || addr < r->lo || addr + n > r->hi) return NULL;
+    if (addr < r->lo || addr + n > r->hi || dropped(r, addr, addr + n, vk_exec_op_pos())) return NULL;
     uint64_t off = r->off + (addr - r->lo);
     return off % align || !U.host_on ? NULL : U.host + off;
 }
@@ -848,17 +940,36 @@ static _Thread_local uint64_t drops_here;
 
 uint64_t vk_usnap_thread_drops(void) { return drops_here; }
 
-static void log_add(int **a, int *n, int *cap, int v) {
-    if (*n == *cap) *a = grow(*a, cap, sizeof **a);
-    (*a)[(*n)++] = v;
+static void log_hit(int region, uint64_t lo, uint64_t hi) {
+    if (ulog->nhit == ulog->chit) ulog->hit = grow(ulog->hit, &ulog->chit, sizeof *ulog->hit);
+    ulog->hit[ulog->nhit++] = (VkUsnapHit){lo, hi, vk_exec_op_pos(), region};
 }
 
 void vk_usnap_log(VkUsnapLog *l) {
     ulog = l;
     if (!l) hits_flush();   // (a chunk's end)
 }
-int vk_usnap_regions(void) { return U.on ? (p2_join(), U.nreg) : 0; }
-uint64_t vk_usnap_drop_at(int region) { return __atomic_load_n(&U.reg[region].drop_at, __ATOMIC_ACQUIRE); }
+// The drops up to the log's last hit are known: whether one of its hits comes after a write of the bytes it bound.
+int vk_usnap_wrong(const VkUsnapLog *l) {
+    if (!l->nhit || !U.on) return 0;
+    p2_join();
+    for (int i = 0; i < l->nhit; i++)
+        if (dropped(&U.reg[l->hit[i].region], l->hit[i].lo, l->hit[i].hi, l->hit[i].pos)) return 1;
+    return 0;
+}
+
+int usnap_gpu_wrote(uint64_t addr, uint64_t size) {
+    if (!U.on) return 0;
+    p2_join();
+    const uint64_t hi = addr + size, pos = vk_exec_op_pos();
+    for (int i = first_above(addr); i < U.nreg && U.reg[i].lo < hi; i++)   // stamped ahead of the write too (vk_usnap_drop_pos)
+        if (dropped(&U.reg[i], addr, hi, pos)) return 1;
+    int hit = 0;
+    plat_mutex_lock(&drop_lock);
+    for (int i = 0; i < U.nwr && !hit; i++) hit = U.wr[i].lo < hi && U.wr[i].hi > addr;
+    plat_mutex_unlock(&drop_lock);
+    return hit;
+}
 
 // drop_lock held; U's lists are the replay's (not "vk usnap"'s)
 static void drop_apply(uint64_t addr, uint64_t n, uint64_t pos) {
@@ -867,9 +978,9 @@ static void drop_apply(uint64_t addr, uint64_t n, uint64_t pos) {
     if (U.on)
         for (int i = first_above(addr); i < U.nreg && U.reg[i].lo < addr + n; i++) {
             if (U.reg[i].drop_at == UINT64_MAX) U.drops++;
-            // <=: the walk may have stamped this very write (vk_usnap_drop_pos), and the bindings made before it in this
-            // chunk still name the copy: the generation is what makes the next draw resolve them again (bind_sig)
-            if (pos <= U.reg[i].drop_at) __atomic_store_n(&U.reg[i].drop_at, pos, __ATOMIC_RELEASE), U.gen++, drops_here++;
+            // Noted already when the walk stamped this very write (vk_usnap_drop_pos): the bindings made before it in this
+            // chunk still name the copy, and the generation is what makes the next draw resolve them again (bind_sig)
+            if (drop_note(&U.reg[i], addr, addr + n, pos)) U.gen++, drops_here++;
         }
 }
 
@@ -877,10 +988,9 @@ static void drop_apply(uint64_t addr, uint64_t n, uint64_t pos) {
 // copy and has to be recorded again. The generation is left to the write itself (drop_apply).
 void vk_usnap_drop_pos(uint64_t addr, uint64_t n, uint64_t pos) {
     if (!U.mode || !U.on || !n) return;
-    for (int i = first_above(addr); i < U.nreg && U.reg[i].lo < addr + n; i++) {
-        uint64_t cur = __atomic_load_n(&U.reg[i].drop_at, __ATOMIC_ACQUIRE);
-        while (pos < cur && !__atomic_compare_exchange_n(&U.reg[i].drop_at, &cur, pos, 1, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {}
-    }
+    plat_mutex_lock(&drop_lock);
+    for (int i = first_above(addr); i < U.nreg && U.reg[i].lo < addr + n; i++) drop_note(&U.reg[i], addr, addr + n, pos);
+    plat_mutex_unlock(&drop_lock);
 }
 
 void vk_usnap_drop(uint64_t addr, uint64_t n) {
@@ -891,7 +1001,7 @@ void vk_usnap_drop(uint64_t addr, uint64_t n) {
         if (npend == cpend) pend = grow(pend, &cpend, sizeof *pend);
         pend[npend++] = (Pend){addr, n, pos};
         for (int i = first_in(H.reg, H.nreg, addr); i < H.nreg && H.reg[i].lo < addr + n; i++)
-            if (pos < H.reg[i].drop_at) H.reg[i].drop_at = pos, U.gen++, drops_here++;
+            if (drop_note(&H.reg[i], addr, addr + n, pos)) U.gen++, drops_here++;
     } else {
         drop_apply(addr, n, pos);
     }

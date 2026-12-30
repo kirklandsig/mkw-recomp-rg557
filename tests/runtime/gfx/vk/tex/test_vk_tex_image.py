@@ -80,6 +80,10 @@ typedef struct { VkExtent3D maxExtent; uint32_t maxMipLevels, maxArrayLayers; Vk
     VkImageFormatProperties;
 typedef struct { VkStructureType sType; void *pNext; VkImageFormatProperties imageFormatProperties; }
     VkImageFormatProperties2;
+typedef uint32_t VkImageCompressionFixedRateFlagsEXT;
+typedef struct { VkStructureType sType; void *pNext; VkImageCompressionFixedRateFlagsEXT imageCompressionFixedRateFlags; }
+    VkImageCompressionPropertiesEXT;
+#define VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_PROPERTIES_EXT 1000338004
 #define VK_MAX_MEMORY_HEAPS 2
 typedef void *VmaAllocator;
 typedef struct { struct { uint64_t blockBytes, allocationBytes; } statistics; uint64_t usage, budget; } VmaBudget;
@@ -273,6 +277,8 @@ CUTS = {
 def exe(tmp_path_factory: pytest.TempPathFactory) -> Path:
     tmp = tmp_path_factory.mktemp("vk_tex_image")
     cuts = {name: srccut.function(SOURCE, head) for name, head in CUTS.items()}
+    rates = "static int usage_ok_rates(const VkImageCreateInfo *ci, VkImageCompressionFixedRateFlagsEXT *rates) {"
+    cuts["usage_ok.inc"] = srccut.function(SOURCE, rates) + cuts["usage_ok.inc"]
     cuts["make_key.inc"] = srccut.between(TEXTURE, "#define KEY_FREE_FLAGS", "int same_but_swizzle(")
     return srccut.build(tmp, HARNESS, cuts, flags=("-std=gnu11", "-Wall", "-Werror"))
 

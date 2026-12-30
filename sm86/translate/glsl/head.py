@@ -236,24 +236,28 @@ CS_BUFFERS = [
     "#extension GL_EXT_buffer_reference : require",
     "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require",
     "layout(buffer_reference, std430, buffer_reference_align = 4) buffer U32s { uint d[]; };",
-    "layout(push_constant) uniform MeshPass { U32s trec, mvo, mto, map; uint has_task, output_layout; } mp;",
+    # coherent: what a workgroup's invocations share, in a buffer instead of shared memory. Mali's driver sets that aside for
+    # every dispatch at its full width, 1.4 MB each, and the tyre marks are 50-90 dispatches a frame (RG557, 29/12/2026).
+    "layout(buffer_reference, std430, buffer_reference_align = 4) coherent buffer Scratch { uint d[]; };",
+    "layout(push_constant) uniform MeshPass { U32s trec, mvo, mto, map; uint has_task, output_layout; Scratch scratch; } mp;",
     "#define trec mp.trec",
     "#define mvo mp.mvo",
     "#define mto mp.mto",
     "#define mmap mp.map",
 ]
 
-# The payload starts at zero, as MESH_ZERO's outputs do: shared memory keeps the previous workgroup's bytes on AMD, and
-# every word goes to the task record whether the program wrote it or not.
+# The payload starts at zero, as MESH_ZERO's outputs do: the record keeps an earlier frame's bytes, and the mesh program
+# reads it whether the task program wrote it or not. The program works in its record itself (task_head_cs).
 TASK_MAIN_CS = f"""void main() {{
+    tpr = Scratch(uint64_t(trec) + uint64_t(gl_WorkGroupID.x) * {TASK_REC * 4}ul);
     if (gl_LocalInvocationIndex == 0u) task_count = 0u;
     for (uint k = gl_LocalInvocationIndex; k < {TASK_REC - 1}u; k += 32u) tp[k] = 0u;
+    memoryBarrierBuffer();
     barrier();
     sm_main();
+    memoryBarrierBuffer();
     barrier();
-    uint base = gl_WorkGroupID.x * {TASK_REC}u;
-    for (uint k = gl_LocalInvocationIndex; k < {TASK_REC - 1}u; k += 32u) trec.d[base + k] = tp[k];
-    if (gl_LocalInvocationIndex == 0u) trec.d[base + {TASK_REC - 1}u] = min(task_count, {MESH_PER_TASK}u);
+    if (gl_LocalInvocationIndex == 0u) task_count = min(task_count, {MESH_PER_TASK}u);
 }}
 """
 
@@ -264,7 +268,7 @@ MESH_MAIN_CS = (
     uint g = gl_WorkGroupID.x, t = HAS_TASK ? mmap.d[g] >> 5 : 0u, v = gl_LocalInvocationIndex;
     bool live = true;
     if (v == 0u) mprims = 0u;
-{MESH_ZERO}    if (HAS_TASK) for (uint k = v; k < {TASK_REC - 1}u; k += 32u) tp[k] = trec.d[t * {TASK_REC}u + k];
+{MESH_ZERO}    tpr = U32s(uint64_t(trec) + uint64_t(t) * {TASK_REC * 4}ul);
     barrier();
     if (live) sm_main();
     barrier();
@@ -290,15 +294,19 @@ MESH_CS_VS = "\n".join(
 MESH_CS_VS_KEY = "6d6b772d6d6573682d63732d76732d31" * 2   # "mkw-mesh-cs-vs-1" twice, as hex: not a program key
 
 
-def mesh_head_cs(head: list[str], words: int = MESH_VWORDS * 32, prims: int = 64) -> list[str]:
-    """mesh_head as a compute shader: tp is shared memory filled from the task's record."""
+def mesh_head_cs(head: list[str], words: int = MESH_VWORDS * 32, prims: int = 64, scratch: bool = False) -> list[str]:
+    """mesh_head as a compute shader: tp is the task's record itself, which the program only reads. scratch: the outputs are
+    gathered in the workgroup's part of the runtime's scratch buffer (CS_BUFFERS), else in shared memory."""
+    own = (["Scratch mvr, mbr;", "#define mv mvr.d", "#define mib mbr.d", "#define mprims mbr.d[MESH_PRIMS * 3u]"] if scratch
+           else ["shared uint mv[MV_WORDS];", "shared uint mib[MESH_PRIMS * 3u];", "shared uint mprims;"])  # fmt: skip
     out = [*head, "layout(local_size_x = 32) in;", f"const uint MESH_PRIMS = {prims}u;",
            f"const uint MV_WORDS = {words}u;",
            # the runtime knows whether a task program comes first (the pipeline's pair), the translator does not
            "#define HAS_TASK (mp.has_task != 0u)",
-           "#define WG_INDEX (HAS_TASK ? mmap.d[gl_WorkGroupID.x] & 31u : gl_WorkGroupID.x)",
-           f"shared uint tp[{ThreadOps.TASK_WORDS}];", "shared uint mv[MV_WORDS];", "shared uint mib[MESH_PRIMS * 3u];",
-           "shared uint mprims;", *CS_BUFFERS]  # fmt: skip
+           # output_layout 2: the draw writes from group mmap.d[0] on of buffers it shares, and its map starts after that word
+           "#define POOLED (mp.output_layout >> 1u)",
+           "#define WG_INDEX (HAS_TASK ? mmap.d[gl_WorkGroupID.x + POOLED] & 31u : gl_WorkGroupID.x)",
+           *CS_BUFFERS, *own, "U32s tpr;", "#define tp tpr.d"]  # fmt: skip
     return [x for x in out if not x.startswith("layout(location") and "gl_ClipDistance" not in x]
 
 
@@ -393,18 +401,18 @@ MESH_OUTPUT_MAIN_CS = f"""void store_vertex(uint dst, uint v, uint p) {{
 }}
 void main() {{
     uint g = gl_WorkGroupID.x, lane = gl_LocalInvocationIndex;
+    tpr = U32s(uint64_t(trec) + uint64_t(HAS_TASK ? mmap.d[g + POOLED] >> 5u : 0u) * {TASK_REC * 4}ul);
+    if (POOLED != 0u) g += mmap.d[0];
+    mvr = Scratch(uint64_t(mp.scratch) + uint64_t(g) * @SCRATCH@ul * 4ul);
+    mbr = Scratch(uint64_t(mvr) + uint64_t(MV_WORDS) * 4ul);
     if (lane == 0u) mprims = 0u;
-{MESH_ZERO}    if (HAS_TASK) {{
-        uint task = mmap.d[g] >> 5u;
-        for (uint k = lane; k < {TASK_REC - 1}u; k += 32u) tp[k] = trec.d[task * {TASK_REC}u + k];
-    }}
+{MESH_ZERO}    memoryBarrierBuffer();
     barrier();
     if (lane < @THREADS@u) sm_main();
+    memoryBarrierBuffer();
     barrier();
-    // The previous host sent zero in the padding word and allocated 32 vertices and 64 triangles.
-    bool current = mp.output_layout == 1u;
-    uint nv = current ? @OUTVERTS@u : 32u, nprim = current ? @PRIMS@u : 64u;
-    uint stride = current ? @STRIDE@u : {MESH_VWORDS}u, np = min(mprims, MESH_PRIMS);
+    const uint nv = @OUTVERTS@u, nprim = @PRIMS@u, stride = @STRIDE@u;
+    uint np = min(mprims, MESH_PRIMS);
     @WRITE@
 }}
 """
@@ -445,16 +453,18 @@ def mesh_output(head: list[str], sph: tuple[int, ...], ctl: bytes, gsph: bytes) 
 
 
 def mesh_output_cs(head: list[str], sph: tuple[int, ...], ctl: bytes, gsph: bytes) -> tuple[list[str], str, str]:
-    """The compute form: mesh_layout's vertices and indices stored in buffers for an indexed draw."""
+    """The compute form: mesh_layout's vertices and indices stored in buffers for an indexed draw. Last its layout, for the
+    runtime (GfxMeshOutput): vertices, primitives, words a vertex, 2 (it knows output_layout 2), words of scratch."""
     m = mesh_layout(sph, ctl, gsph)
     prims, words, outverts, stride = m.prims, m.words, m.outverts, len(m.values)
+    scratch = words + 3 * prims + 1   # mv, mib, mprims
     store = "\n".join(f"    mvo.d[dst + {k}u] = {value};" for k, value in enumerate(m.values))
     tail = fill(MESH_OUTPUT_MAIN_CS, MESH_WRITE_PRIMITIVE_CS if m.per_primitive else MESH_WRITE_VERTEX_CS, STORE=store,
-                VERTS=m.verts, THREADS=m.threads, OUTVERTS=outverts, PRIMS=prims, STRIDE=stride)
-    return mesh_head_cs(head, words, prims), tail, f"{outverts},{prims},{stride}"
+                VERTS=m.verts, THREADS=m.threads, OUTVERTS=outverts, PRIMS=prims, STRIDE=stride, SCRATCH=scratch)
+    return mesh_head_cs(head, words, prims, True), tail, f"{outverts},{prims},{stride},2,{scratch}"
 
 
 def task_head_cs(head: list[str]) -> list[str]:
-    out = [*head, "layout(local_size_x = 32) in;", f"shared uint tp[{ThreadOps.TASK_WORDS}];", "shared uint task_count;",
-           "#define WG_INDEX gl_WorkGroupID.x", *CS_BUFFERS]  # fmt: skip
+    out = [*head, "layout(local_size_x = 32) in;", "#define WG_INDEX gl_WorkGroupID.x", *CS_BUFFERS, "Scratch tpr;",
+           "#define tp tpr.d", f"#define task_count tpr.d[{ThreadOps.TASK_WORDS}u]"]  # fmt: skip
     return [x for x in out if not x.startswith("layout(location") and "gl_ClipDistance" not in x]

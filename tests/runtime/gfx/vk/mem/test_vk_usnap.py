@@ -47,6 +47,7 @@ typedef int PlatMutex;
 #define PLAT_MUTEX_INIT 0
 static void plat_mutex_lock(PlatMutex *m) { ++*m; }
 static void plat_mutex_unlock(PlatMutex *m) { --*m; }
+static uint64_t vk_mem_gen(void) { return 1; }
 static int vk_mem_zero_copy(void) { return getenv("ZERO_COPY") != NULL; }
 static uint32_t epoch = 1000, wrote_at = 1, gen_now = 1, asked;   // one generation an epoch
 static uint32_t vk_texture_epoch(void) { return epoch; }
@@ -72,6 +73,17 @@ static const pool_t *nvn_pool_find(uint64_t addr, uint64_t size) {
 
 static void next(uint32_t n) { epoch += n, gen_now += n; }
 
+static int crowd(void) {   // six sets of 1,000 ranges, each asked about for 150 submissions, none written: how many go into the copy at last
+    int hot = 0;
+    for (int set = 0; set < 6; set++)
+        for (int s = 0; s < 150; s++, next(1)) {
+            hot = 0;
+            for (int i = 0; i < 1000; i++) hot += usnap_dynamic((3u << 20) + (uint64_t)(set * 1000 + i) * 64, 64);
+        }
+    printf("%d\n", hot);
+    return 0;
+}
+
 static int hot_run(void) {   // a 32 KiB buffer of the cached pool: first use, asked twice, idle, written, idle again
     uint64_t a = 3u << 20, n = 32u << 10;
     printf("%d", usnap_dynamic(a, n));
@@ -86,7 +98,7 @@ static int hot_run(void) {   // a 32 KiB buffer of the cached pool: first use, a
 }
 
 int main(int argc, char **argv) {   // ADDR SIZE ...: whether each storage buffer is wanted
-    if (argc == 2) return hot_run();
+    if (argc == 2) return *argv[1] == 'c' ? crowd() : hot_run();
     next(1000), wrote_at = getenv("WRITTEN") ? gen_now : 0;
     if (!getenv("WRITTEN"))   // seen before and idle since
         for (int i = 1; i + 1 < argc; i += 2) {
@@ -117,6 +129,7 @@ def exe(tmp_path_factory: pytest.TempPathFactory) -> Path:
             "static uint64_t copy_max(",
             "uint64_t vk_usnap_ssbo_max(void)",
             "static int usnap_hot(",
+            "int usnap_uncached(",
             "int usnap_dynamic(",
             "static int ext_on(void)",
             "int usnap_ssbo_wanted(",
@@ -151,6 +164,11 @@ def test_the_storage_buffers_in_the_snapshot(
         monkeypatch.setenv(k, v)
     r = srccut.run(exe, *(str(v) for b in BUFFERS for v in b))
     assert r.returncode == 0 and r.stdout.strip() == says, r.stdout + r.stderr
+
+
+def test_ranges_no_longer_asked_about_make_room(exe: Path) -> None:
+    r = srccut.run(exe, "crowd")
+    assert r.stdout.strip() == "0", r.stdout + r.stderr
 
 
 def test_a_written_range_stays_wanted_for_a_while(exe: Path) -> None:

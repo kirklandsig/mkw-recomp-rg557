@@ -54,6 +54,8 @@ static int opened;
 static int fake_open(const char *p, int f) { (void)p, (void)f; opened++; return -1; }   // no udmabuf here
 #define open fake_open
 void plat_shared_close(PlatShared *s);
+static void share_note(const PlatShared *s) { (void)s; }
+static void share_closed(const PlatShared *s) { (void)s; }
 
 #include "share.inc"
 

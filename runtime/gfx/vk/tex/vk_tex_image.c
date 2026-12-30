@@ -40,6 +40,16 @@ static uint32_t tex_drop(VkImageType type, uint32_t w, uint32_t h, uint32_t leve
     return drop;
 }
 
+// MKW_MAP_DROP=0|1 (default 1 on Android, else 0): the maps the game draws level by level into a GPU-only pool, two layers of
+// 6144x6144 and of 3072x3072 with four levels each, lose their top level: 382 and 96 MiB become 96 and 24 (RG557, 29/12/2026).
+// They hold what the race leaves on the ground, a few quads a frame and level; nothing derives a level from the one above,
+// and the draws into the missing one are left out (vk_exec_rt.c).
+static uint32_t map_drop(VkImageType type, uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, uint32_t samples) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("MAP_DROP", RT_ANDROID ? "1" : "0") != 0;
+    return on && type == VK_IMAGE_TYPE_2D && samples == 1 && w == h && w >= 3072 && w < 8192 && layers == 2 && levels == 4;
+}
+
 // MKW_TEX_DROP=auto|0|1|2 (default auto: 1 on a discrete GPU of 4 GB or less, vk_default_tex_drop; 0 elsewhere, the
 // console's textures): ASTC textures re-encoded on the GPU (BC1/BC7) of 1024 to 4095 texels a side lose that many top
 // levels at creation, a quarter of the memory each. MKW_TEX_QUALITY=half|quarter (the menu's Texture quality) drops
@@ -269,6 +279,42 @@ static int lists_formats(VkImageUsageFlags usage, VkImageCreateFlags flags, int 
            !foreign && (flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) && format_list_on();
 }
 
+// A BC texture decoded on the CPU (vk_bcdec.c) takes four times its console's memory (BC7, BC3; two to four times BC5 and
+// BC4). Where the GPU compresses images at a fixed rate (AFRC, Mali-G615) it is made at MKW_TEX_PACK bits a component
+// (default 4, half the memory; 2 and 3 where the format has them; 0 off). Fixed rate takes no STORAGE, which no BC texture
+// has on the console, and a format list (its sRGB twin). *ci is changed only when the driver takes it.
+typedef struct { VkImageFormatListCreateInfo list; VkImageCompressionControlEXT ctl; VkImageCompressionFixedRateFlagsEXT rate; } PackInfo;
+static int usage_ok_rates(const VkImageCreateInfo *ci, VkImageCompressionFixedRateFlagsEXT *rates);
+static int pack_unpacked(VkCtx *c, const TexVkFormat *f, VkImageCreateInfo *ci, const VkFormat formats[2], PackInfo *p) {
+    static int bits = -1;
+    if (bits < 0) {
+        const char *e = cfg_get("MKW_TEX_PACK");
+        bits = !c->has_compression_control ? 0 : e && *e ? atoi(e) : 4;
+        if (bits < 2 || bits > 4) bits = 0;
+        if (c->has_compression_control) rt_log("vk: textures without a compressed format here at %d bits a component (MKW_TEX_PACK, 0: as they are)", bits);
+    }
+    if (!bits || !f->bc || f->bc_astc || ci->samples != VK_SAMPLE_COUNT_1_BIT || ci->imageType != VK_IMAGE_TYPE_2D) return 0;
+    VkImageCreateInfo k = *ci;
+    k.usage &= ~(VkImageUsageFlags)VK_IMAGE_USAGE_STORAGE_BIT;
+    k.flags &= ~(VkImageCreateFlags)VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+    p->rate = VK_IMAGE_COMPRESSION_FIXED_RATE_1BPC_BIT_EXT << (bits - 1);
+    p->ctl = (VkImageCompressionControlEXT){.sType = VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT, .pNext = ci->pNext,
+                                            .flags = VK_IMAGE_COMPRESSION_FIXED_RATE_EXPLICIT_EXT,
+                                            .compressionControlPlaneCount = 1, .pFixedRateFlags = &p->rate};
+    p->list = (VkImageFormatListCreateInfo){.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, .pNext = &p->ctl,
+                                            .viewFormatCount = formats[1] ? 2 : 1, .pViewFormats = formats};
+    // the rates of this format, type and usage (asked with the default rate: an explicit one is no valid question)
+    VkImageCompressionControlEXT ask = {.sType = VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT, .flags = VK_IMAGE_COMPRESSION_FIXED_RATE_DEFAULT_EXT};
+    VkImageFormatListCreateInfo al = p->list;
+    al.pNext = &ask;
+    k.pNext = &al;
+    VkImageCompressionFixedRateFlagsEXT rates = 0;
+    if (!usage_ok_rates(&k, &rates) || !(rates & p->rate)) return 0;
+    k.pNext = &p->list;
+    *ci = k;
+    return 1;
+}
+
 VkFormat vk_texture_view_format(const VkTexImage *img, VkFormat want) {
     if (!img->listed || want == img->format || want == img->twin) return want;
     static uint8_t said;
@@ -287,52 +333,58 @@ VkFormat vk_texture_view_format(const VkTexImage *img, VkFormat want) {
 // usage, flags, whether a view format list rides in pNext — its formats follow the image's own), never to a shape, so
 // every shape is compared against the same entry instead of asking again for each new extent, mip count or layer count
 // the game's textures have (a 3D texture 256x256x256 does not send the next 32x32x8 back to the driver).
-static int usage_ok(const VkImageCreateInfo *ci) {
+// rates: the fixed rates of compression too, for a pNext that asks about them.
+static int usage_ok_rates(const VkImageCreateInfo *ci, VkImageCompressionFixedRateFlagsEXT *rates) {
     struct limits {
         VkFormat f;                   // the query's inputs
         VkImageType t;
         VkImageTiling til;
         VkImageUsageFlags u;
         VkImageCreateFlags fl;
-        int list;                     // a VkImageFormatListCreateInfo in pNext
+        int list;                     // a VkImageFormatListCreateInfo in pNext; 2: and rates
         int ok;                       // VkResult == VK_SUCCESS
         VkExtent3D max_extent;        // what a shape must fit when ok
         uint32_t max_mips, max_layers;
         VkSampleCountFlags samples;
+        VkImageCompressionFixedRateFlagsEXT rates;
     };
     static struct limits seen[64];
     static int nseen;
     static PlatMutex lk = PLAT_MUTEX_INIT;
     struct limits got = {0};
     int found = 0;
+    const int list = rates ? 2 : ci->pNext != NULL;
     plat_mutex_lock(&lk);
     for (int i = 0; i < nseen && !found; i++)
         if (seen[i].f == ci->format && seen[i].t == ci->imageType && seen[i].til == ci->tiling &&
-            seen[i].u == ci->usage && seen[i].fl == ci->flags && seen[i].list == (ci->pNext != NULL))
+            seen[i].u == ci->usage && seen[i].fl == ci->flags && seen[i].list == list)
             got = seen[i], found = 1;
     plat_mutex_unlock(&lk);
     if (!found) {
         VkPhysicalDeviceImageFormatInfo2 fi = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
                                                .pNext = ci->pNext, .format = ci->format, .type = ci->imageType,
                                                .tiling = ci->tiling, .usage = ci->usage, .flags = ci->flags};
-        VkImageFormatProperties2 p = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
+        VkImageCompressionPropertiesEXT cp = {.sType = VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_PROPERTIES_EXT};
+        VkImageFormatProperties2 p = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, .pNext = rates ? &cp : NULL};
         got = (struct limits){.f = ci->format, .t = ci->imageType, .til = ci->tiling, .u = ci->usage,
-                              .fl = ci->flags, .list = ci->pNext != NULL};
+                              .fl = ci->flags, .list = list};
         got.ok = vkGetPhysicalDeviceImageFormatProperties2(vk_ctx()->phys, &fi, &p) == VK_SUCCESS;
         if (got.ok) {
             const VkImageFormatProperties *q = &p.imageFormatProperties;
             got.max_extent = q->maxExtent, got.max_mips = q->maxMipLevels, got.max_layers = q->maxArrayLayers;
-            got.samples = q->sampleCounts;
+            got.samples = q->sampleCounts, got.rates = cp.imageCompressionFixedRateFlags;
         }
         plat_mutex_lock(&lk);
         if (nseen < 64) seen[nseen++] = got;
         plat_mutex_unlock(&lk);
     }
+    if (rates) *rates = got.rates;
     return got.ok && ci->extent.width <= got.max_extent.width && ci->extent.height <= got.max_extent.height &&
            ci->extent.depth <= got.max_extent.depth && ci->mipLevels <= got.max_mips &&
            ci->arrayLayers <= got.max_layers &&
            ((VkSampleCountFlags)ci->samples & got.samples) == (VkSampleCountFlags)ci->samples;
 }
+static int usage_ok(const VkImageCreateInfo *ci) { return usage_ok_rates(ci, NULL); }
 
 // UNDEFINED -> GENERAL; new depth / stencil images start cleared (LAS textures.c: the game copies depth
 // without stencil, and the stencil of those images must not be whatever the memory held).
@@ -854,6 +906,7 @@ static Tex *create_tex_(const tex_t *t, const TexKey *k, int defer_init) {
     uint32_t samples = d->samples > 1 ? (uint32_t)d->samples : 1;
     if (samples > 1) levels = 1;
     uint32_t drop = tex_drop(type, w, h, levels, samples);
+    if (!drop && nvn_gpu_only(k->addr) && !(f.depth || f.stencil)) drop = map_drop(type, w, h, levels, layers, samples);
     if (!drop && type == VK_IMAGE_TYPE_2D && samples == 1 && t->mem && !nvn_gpu_only(k->addr) &&
         !(d->flags & NVN_TEXTURE_FLAGS_SPARSE) && (drop = tex_quality_drop(&f, w, h, levels))) {
         static volatile int32_t n_qdrop;
@@ -947,7 +1000,9 @@ static Tex *create_tex_(const tex_t *t, const TexKey *k, int defer_init) {
     // runs alternated: GPU 19.71 / 20.25 -> 19.13 / 18.96 ms (dc-a*, dc-b*). They lose the R32_UINT view of 32-bit
     // texels for image atomics (vk_exec_view.c get_view warns once; none in those runs).
     int list = lists_formats(usage, ci.flags, block_views || astc_store);
-    if (list && listed[1]) ci.pNext = &fl;
+    PackInfo pack;
+    if (pack_unpacked(c, &f, &ci, listed, &pack)) usage = ci.usage, list = 1;
+    else if (list && listed[1]) ci.pNext = &fl;
     else if (list) ci.flags &= ~(VkImageCreateFlags)VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     // Storage refused only because a format of the view list lacks it (R8G8's sRGB twin on ANV, #174): EXTENDED_USAGE
     // (core 1.1) allows a usage some view formats lack, and every view in another format already names its own usages

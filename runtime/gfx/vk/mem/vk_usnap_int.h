@@ -26,7 +26,9 @@ const uint8_t *usnap_take_bytes(const UsnapTake *t, uint64_t lo, uint64_t hi);  
 void usnap_take_free(UsnapTake *t);
 void usnap_take_cmp_extra(UsnapTake *t);   // MKW_USNAP_CMP_X: storage, vertex, index ranges rewritten since the submit
 void usnap_take_cmp_fence(uint64_t fence, int (*wrote)(uint64_t lo, uint64_t hi));   // and from then to the fence
-int usnap_dynamic(uint64_t addr, uint64_t size);   // a range in a CPU_UNCACHED pool (the game's per-frame ring)
+int usnap_uncached(uint64_t addr, uint64_t size);  // a range in a CPU_UNCACHED pool (the game's per-frame ring)
+int usnap_dynamic(uint64_t addr, uint64_t size);   // such a one, or one the game wrote lately
+int usnap_gpu_wrote(uint64_t addr, uint64_t size);   // bytes a submission still running, or this one before here, writes
 int usnap_ssbo_wanted(const p_bind_buf *b);       // MKW_USNAP_SSBO: this binding goes into the snapshot
 int usnap_take_compare(void);   // MKW_USNAP_CMP: taken only to count what changed before the recording
 #endif

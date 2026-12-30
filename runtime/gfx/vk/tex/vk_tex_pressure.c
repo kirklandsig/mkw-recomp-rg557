@@ -189,6 +189,43 @@ static void tex_race_purge(VkCtx *c) {
            (unsigned long long)n_all, (unsigned long long)(bytes_all >> 20));
 }
 
+// ---------------------------------------------------------------------------------------------- MKW_TEX_IDLE
+// The passes above answer a full graphics card. Where its memory is the system's there is no such line: what the course
+// left behind stays until something else is short of it, on a phone the game itself. So there the recreatable textures
+// nothing looked up for MKW_TEX_IDLE submits (default 1800 on Android, ~10 s of a race; elsewhere 0, off) go, and the released
+// ones after a sixth of that: what the game takes back it takes back at once. IDLE_MAX a pass, so that no frame pays for
+// many. Of a race's 506 MiB of released textures 483 were past 600 submits, of 1 069 others 371 past 1800 (RG557,
+// 29/12/2026).
+#define IDLE_EVERY 16u    // submits between two passes
+#define IDLE_WALK 1024u   // entries of the table a pass looks at
+#define IDLE_MAX 12
+static void tex_idle(VkCtx *c) {
+    static int line = -1;
+    static uint32_t at;
+    static uint64_t n_out, bytes_out;
+    if (line < 0) {
+        const char *e = cfg_get("MKW_TEX_IDLE");
+        line = e && *e ? atoi(e) : RT_ANDROID ? 1800 : 0;
+    }
+    if (line <= 0 || submit_epoch % IDLE_EVERY || !by_key.vals) return;
+    int out = 0;
+    for (uint32_t k = 0; k < IDLE_WALK && k < by_key.cap && out < IDLE_MAX; k++) {
+        if (at >= by_key.cap) at = 0;
+        Tex *e = by_key.vals[at];
+        if (!e || !e->alloc || !tex_recreatable(e) || age_of(e) <= (uint32_t)(e->released ? line / 6 : line)) {
+            at++;
+            continue;
+        }
+        VmaAllocationInfo vi = {0};
+        vmaGetAllocationInfo(c->vma, e->alloc, &vi);
+        out++, n_out++, bytes_out += vi.size;
+        destroy_idle(e);   // the table may have moved an entry into this slot: looked at next
+        if (!(n_out & (n_out - 1)) && n_out >= 256)
+            rt_log("vk: %llu textures idle for %d submits dropped so far, %llu MiB (MKW_TEX_IDLE)", (unsigned long long)n_out,
+                   line, (unsigned long long)(bytes_out >> 20));
+    }
+}
+
 static int pressure_packed(Heaps s, uint64_t low) {
     return s.blocks > s.budget / 100 * PRESSURE_HIGH && s.allocs > low + PRESSURE_MIN_NEED;
 }
@@ -203,6 +240,7 @@ void tex_pressure(void) {
     if (!c || !c->vma) return;
     tex_race_purge(c);
     tex_yield_pass(c);
+    tex_idle(c);
     uint32_t line = idle_line(c, &mode);
     if (!RT_KNOB_ON(mode) || submit_epoch % PRESSURE_EVERY || (int32_t)(submit_epoch - next_at) < 0) return;
     Heaps s = device_local(c);

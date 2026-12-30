@@ -20,6 +20,7 @@
 #include "nvn_api.h"
 #include "nvn_pool_index.h"
 #include "vk.h"
+#include "vk_exec.h"
 #include "vk_mem_internal.h"
 #include "platform/platform.h"
 
@@ -157,6 +158,7 @@ static Arena *arena_new(VkCtx *c, uint64_t n) {
     if (vkAllocateMemory(c->device, &ai, NULL, &a->mem) != VK_SUCCESS) goto fail;
     a->s.dmabuf = -1;   // the driver's now
     if (zc_nc && !cleaned && !(cleaned = plat_mem_alloc_lazy(RT_ADDRESS_LIMIT / PG * sizeof *cleaned))) rt_fatal("vk: no table for the shared pages");
+    if (zc_nc) mem_cache_drop = zc_inval;
     narenas++;
     if (narenas <= 2 || !(narenas & (narenas - 1)))
         rt_log("mem: zero-copy pools: %d arenas (newest %.0f MiB, memory type %d)", narenas, size / 1048576.0, type);
@@ -230,9 +232,19 @@ static int zc_on(const VkCtx *c) {
 
 int vk_mem_zero_copy(void) { return zc_on(vk_ctx()) && !__atomic_load_n(&dead, __ATOMIC_RELAXED); }
 
-void vk_mem_resolve_rest(uint64_t addr, uint64_t avail) {
+// vk_mem_resolve cleans what it is asked for, and some uses ask for one byte, to learn how far the pool goes: here the
+// rest of what they then give the GPU. Without it only the first page was cleaned of a buffer copy's source.
+#define CLEAN_MAX (16ull << 20)   // a use that names no end: the pool's, at most this far
+void vk_mem_cpu_clean(uint64_t addr, uint64_t n) {
+    static _Thread_local struct { uint64_t lo, hi, fence; } seen[64];   // cleaned by this thread for that submission
+    if (!zc_nc || n < 2) return;
+    const uint64_t fence = vk_exec_recording_fence(), hi = addr + (n < CLEAN_MAX ? n : CLEAN_MAX);
+    typeof(&seen[0]) s = &seen[(hi >> 4) * 0x9E3779B97F4A7C15ull >> 58];
+    const int same = fence && s->fence == fence && s->hi == hi;
+    if (same && addr >= s->lo) return;
     VkMemSpan sp;
-    if (zc_nc && avail > 1) vk_mem_resolve(addr, avail < 16ull << 20 ? avail : 16ull << 20, &sp);
+    vk_mem_resolve(addr, (same ? s->lo : hi) - addr, &sp);
+    s->lo = addr, s->hi = hi, s->fence = fence;
 }
 
 // pool_lock held exclusively (lazy_back).

@@ -113,6 +113,15 @@ int plat_shared_open(uint64_t size, PlatShared *s, const char **why) { return (v
 void plat_shared_close(PlatShared *s) { (void)s; }
 int plat_mem_share(uint64_t addr, uint64_t n, const PlatShared *s, uint64_t off) { return (void)addr, (void)n, (void)s, (void)off, 0; }
 uint8_t *plat_mem_shared_at(uint64_t addr) { return (void)addr, NULL; }
+int plat_ww_faults(void) { return 0; }   // the OS's own write watch
+void plat_ww_signal(void) {}
+uint64_t plat_ww_nfaults(void) { return 0; }
+uint64_t plat_ww_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) { return (void)addr, (void)n, (void)pages, (void)max, (void)reset, UINT64_MAX; }
+void plat_ww_dirty(uint64_t addr, uint64_t n) { (void)addr, (void)n; }
+void plat_ww_hold(uint64_t addr, uint64_t n, int on) { (void)addr, (void)n, (void)on; }
+int plat_ww_held(uint64_t lo, uint64_t hi) { return (void)lo, (void)hi, 0; }   // asked before a share only
+void plat_ww_guard(uint64_t addr, uint64_t n) { (void)addr, (void)n; }
+void plat_ww_before(void (*fn)(uint64_t addr)) { (void)fn; }
 int plat_mem_peek(void *dst, uint64_t addr, size_t n) { return memcpy(dst, (const void *)(uintptr_t)addr, n), 1; }   // no read traps here
 
 int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {

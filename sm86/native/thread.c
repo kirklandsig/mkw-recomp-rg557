@@ -1,4 +1,6 @@
 /* Logical warps, system registers and task/mesh IO; glsl/thread.py is the reference and provenance. */
+#include <stdlib.h>
+
 #include "builder.h"
 static const char *pred_field(StBuilder *b, const StInsn *i, const char *s, int u) {
     return st_pred(b, V(s), V(F("%s@not", s)), u);
@@ -26,6 +28,13 @@ static const char *sr_value(const char *name) {
             return expr[j];
     return NULL;
 }
+// thread.py's fixed_xor: SHFL.BFLY with immediates whose partner lane is always in range is subgroupShuffleXor.
+static int fixed_xor(const char *lane, const char *c) {
+    if (strncmp(lane, "0x", 2) || strncmp(c, "0x", 2)) return 0;
+    const unsigned long x = strtoul(lane, NULL, 16), clamp = strtoul(c, NULL, 16), limit = ~(clamp >> 8) & 31;
+    return !(x & ~limit) && (clamp & limit) == limit;
+}
+
 const char *st_thread(StBuilder *b, const StInsn *i) {
     const char *op = i->op;
     if (EQ(op, "NOP") || EQ(op, "DEPBAR") || EQ(op, "BSSY") || EQ(op, "BSYNC") || EQ(op, "BREAK") ||
@@ -129,11 +138,17 @@ const char *st_thread(StBuilder *b, const StInsn *i) {
         int mode = EQ(s, "IDX") ? 0 : EQ(s, "UP") ? 1 : EQ(s, "DOWN") ? 2 : EQ(s, "BFLY") ? 3 : -1;
         if (mode < 0)
             st_fail(b->c, "SHFL.%s", s);
-        b->uses_subgroup = b->uses_shfl = 1;
+        b->uses_subgroup = 1;
         long long pu = V("Pu"), n = V("Rd");
         const char *x = st_src(b, i, 'a'), *y = st_src(b, i, 'b'), *z = st_src(b, i, 'c');
         StLines out = {0};
-        st_line(b->c, &out, F("uint sr = shfl(%s, %s, %s, %du, sok);", x, y, z, mode));
+        if (mode == 3 && fixed_xor(y, z)) {
+            st_line(b->c, &out, F("uint sr = subgroupShuffleXor(%s, %s);", x, y));
+            if (pu != 7) st_line(b->c, &out, "sok = true;");
+        } else {
+            b->uses_shfl = 1;
+            st_line(b->c, &out, F("uint sr = shfl(%s, %s, %s, %du, sok);", x, y, z, mode));
+        }
         if (n != 255) {
             b->regs[n] = 1;
             st_line(b->c, &out, F("r%lld = sr;", n));

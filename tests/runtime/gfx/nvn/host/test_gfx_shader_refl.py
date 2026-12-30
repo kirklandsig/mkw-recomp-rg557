@@ -35,7 +35,7 @@ enum { GFX_STAGE_VS, GFX_STAGE_TCS, GFX_STAGE_TES, GFX_STAGE_GS, GFX_STAGE_FS, G
 enum { GFX_MESH_NONE, GFX_MESH_TASK, GFX_MESH_MESH };
 enum { GFX_RES_KINDS = 4 };
 #include "mesh_vwords.inc"
-typedef struct { uint32_t vertices, primitives, vertex_words, version; } GfxMeshOutput;
+typedef struct { uint32_t vertices, primitives, vertex_words, version, scratch_words; } GfxMeshOutput;
 typedef struct {
     const char *reflection;
     int stage, mesh_kind, cs_known, first_store, first_store_indirect, bindless;
@@ -109,6 +109,8 @@ def test_first_store_indirect_only_beside_a_reset(exe: Path) -> None:
     [
         ("256,128,20", True),
         ("768,256,68", True),
+        ("256,128,20,2", True),
+        ("256,128,20,2,1409", True),
         ("0,128,20", False),
         ("769,128,20", False),
         ("256,257,20", False),
@@ -120,7 +122,7 @@ def test_first_store_indirect_only_beside_a_reset(exe: Path) -> None:
 def test_mesh_output_within_the_fallbacks_bounds(exe: Path, layout: str, taken: bool) -> None:
     f = reflect(exe, f'{{"stage": "mesh", "mesh_output": "{layout}"}}')
     assert f["mesh"] == 2
-    want = [int(x) for x in layout.split(",")] + [1] if taken else [0, 0, 0, 0]
+    want = [*map(int, layout.split(",")), 1][:4] if taken else [0, 0, 0, 0]
     assert [f["verts"], f["prims"], f["vwords"], f["version"]] == want  # #1064; 0: the legacy layout
 
 

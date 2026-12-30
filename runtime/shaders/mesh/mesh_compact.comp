@@ -5,20 +5,27 @@
 // and the indexed draw of their triangles (the shader's primitive limit per group, 3 indices each). Without it every task workgroup launched
 // 32 mesh workgroups: GPU 100-115 ms a frame of race against 28-30 without the draws (wmesh1, GTX 1050 Ti).
 // One invocation does it: MKW's draws have 1-30 task workgroups (meshn1).
+// With cap, the draws of a batch write into buffers of cap mesh workgroups they share (vk_exec_ops.c mesh_pools): each takes
+// its part by the counter pool, its first workgroup goes before the map, and what does not fit is not launched.
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 layout(local_size_x = 1) in;
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer U32s { uint d[]; };
-layout(push_constant) uniform Compact { U32s trec, map, args; uint tasks, prims; } p;
+layout(push_constant) uniform Compact { U32s trec, map, args; uint tasks, prims; U32s pool; uint cap; } p;
 
 const uint TASK_REC = 1025u, PER_TASK = 32u;
 
 void main() {
-    uint n = 0u;
+    uint n = 0u, base = 0u, at = p.cap != 0u ? 1u : 0u;
     for (uint t = 0u; t < p.tasks; t++) {
         uint c = min(p.trec.d[t * TASK_REC + TASK_REC - 1u], PER_TASK);
-        for (uint i = 0u; i < c; i++) p.map.d[n++] = t << 5 | i;
+        for (uint i = 0u; i < c; i++) p.map.d[at + n++] = t << 5 | i;
+    }
+    if (p.cap != 0u) {
+        base = atomicAdd(p.pool.d[0], n);
+        n = min(n, p.cap - min(base, p.cap));
+        p.map.d[0] = base;
     }
     p.args.d[0] = n, p.args.d[1] = 1u, p.args.d[2] = 1u;                               // VkDispatchIndirectCommand
-    p.args.d[3] = n * p.prims * 3u, p.args.d[4] = 1u, p.args.d[5] = 0u, p.args.d[6] = 0u, p.args.d[7] = 0u;   // indexed draw
+    p.args.d[3] = n * p.prims * 3u, p.args.d[4] = 1u, p.args.d[5] = base * p.prims * 3u, p.args.d[6] = 0u, p.args.d[7] = 0u;   // indexed draw
 }

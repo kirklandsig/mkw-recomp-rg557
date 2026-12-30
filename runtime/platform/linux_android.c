@@ -61,6 +61,13 @@ int SDL_main(int argc, char **argv) {
     // system after 19 minutes. Without it, and with blocks of 64 MiB (vk_device.c), a race takes ~0.6 GB less at the same speed.
     // Not fewer released textures (MKW_TEX_RELEASED_MIB=256): made again in the busy stretch, 3-6 ms a frame.
     setenv("MKW_VRAM_HEADROOM", "0", 0);
+    // The game's own copy of what became a texture is read again only when that texture is made anew. Here it was 1.4 GB more
+    // than there is, in compressed swap, which does little for ASTC: every such pool goes to the spill file from the start, as
+    // fast as they come (10.15 -> 8.74 GB at the same spot of a race, nothing of the game in swap; RG557, 29/12/2026).
+    setenv("MKW_MEM_SPILL_ANY", "1", 0);
+    setenv("MKW_MEM_SPILL_FREE_MIB", "0", 0);
+    setenv("MKW_MEM_SPILL_MIB_S", "200", 0);
+    setenv("MKW_VK_RT_RESERVE", "96", 0);   // of the default 256 MiB, taken at the start and never given back, a race used 83
     // The game moves its render resolution by the GPU time it is told: here it went up a step nearly every frame, fell at
     // the first late one and began again, 380 of 600 frames with new images, and 12 to 91 of those 600 came out white, black
     // or in blocks (Mali-G615, 27/12/2026). With the submit's time it stays at one size: 0 and 1 of 600, at the same speed
