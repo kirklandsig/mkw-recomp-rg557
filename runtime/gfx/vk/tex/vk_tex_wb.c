@@ -90,6 +90,10 @@ static void finish_reads(WbRead *rs, int n, int ahead) {
         image_read_rows(&w->g, &w->rd, buf);
         if (buf) storage_texels(&w->e->t, &w->g, &w->r, buf, 1), free(buf);
     }
+    // A newer render recorded meanwhile: the rows just written are no CPU write after it (none was, w->ok), or it would be
+    // dropped for them.
+    for (int i = 0; i < n; i++)
+        if (rs[i].ok && rs[i].e->gpu_dirty) storage_rewritten(rs[i].e, 0, &rs[i].e->gpu_gen), gpu_base_note(rs[i].e);
     free(rs);
 }
 
